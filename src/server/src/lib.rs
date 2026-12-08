@@ -85,6 +85,9 @@ pub struct LocalServer {
     name_counter: usize,
     rules: MatchRules,
     kill_log: KillLog,
+    /// Bot weapon-input changes since the last snapshot, broadcast like a
+    /// remote player's `WeaponInput` so clients replay bot shots.
+    bot_weapon_events: Vec<ServerPacket>,
 }
 
 impl LocalServer {
@@ -166,6 +169,7 @@ impl LocalServer {
             name_counter: 0,
             rules,
             kill_log,
+            bot_weapon_events: Vec::new(),
         }
     }
 
@@ -327,10 +331,17 @@ impl LocalServer {
                 .get_player(index)
                 .map(|player| player.position())
                 .unwrap_or_else(Vector3::zero);
+            let previous_weapon = bot.weapon_input();
             bot.update(dt, position, goal);
             let yaw = bot.yaw();
             let input = bot.input();
             let weapon_input = bot.weapon_input();
+            if weapon_input != previous_weapon {
+                self.bot_weapon_events.push(ServerPacket::WeaponInput {
+                    player_id: index as u8,
+                    input: weapon_input,
+                });
+            }
             self.world.with_player_mut(index, |player, world| {
                 player.set_orientation(Vector3::make(yaw.cos(), yaw.sin(), 0.0));
                 let _ = player.set_input(world, input);
@@ -474,6 +485,7 @@ impl LocalServer {
     /// changed, and finally the world transform update.
     pub fn snapshot(&mut self) -> Vec<ServerPacket> {
         let mut packets = self.rules.take_pending();
+        packets.extend(self.bot_weapon_events.drain(..));
         if self.rules.take_state_dirty() {
             packets.push(ServerPacket::StateData(self.state_data_for(0)));
         }
@@ -1058,6 +1070,29 @@ mod tests {
             assert!(player.position().z > -3.0);
             assert_eq!(player.team_id(), (id % 2) as i32);
         }
+    }
+
+    #[test]
+    fn bot_shots_are_snapshotted_as_weapon_input() {
+        let mut server = LocalServer::new(GameMap::new());
+        server.add_bot(0).unwrap();
+        let mut saw_fire = false;
+        let mut saw_release = false;
+        for _ in 0..600 {
+            server.advance(1.0 / 60.0).unwrap();
+            for packet in server.snapshot() {
+                if let ServerPacket::WeaponInput { player_id, input } = packet {
+                    assert_eq!(player_id, 0);
+                    if input.primary {
+                        saw_fire = true;
+                    } else if saw_fire {
+                        saw_release = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_fire, "the bot never fired");
+        assert!(saw_release, "the bot never released the trigger");
     }
 
     #[test]
