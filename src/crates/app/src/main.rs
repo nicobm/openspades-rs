@@ -22,6 +22,7 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 use osp_audio::device::AudioEngine;
+use osp_audio::spatial::{Listener, spatialize};
 use osp_audio::synth::Sfx;
 use osp_client::{
     BlockHitAction, BuildFailureReason, FallingBlock, GameMap, GunCasing, LocalEntity,
@@ -52,6 +53,13 @@ const BULLET_VELOCITY: f32 = 500.0;
 const CASING_SIZE: f32 = 0.06;
 /// Fraction of a second a bullet impact particle survives.
 const IMPACT_PARTICLE_LIFETIME: f32 = 0.35;
+
+/// Audible radius of positional sounds, in world units.
+const AUDIO_MAX_DISTANCE: f32 = 90.0;
+/// Inverse-distance rolloff used for positional sounds.
+const AUDIO_ROLLOFF: f32 = 0.12;
+/// Gain used when there is no local listener (dead, map loading, menus).
+const AUDIO_FALLBACK_GAIN: f32 = 0.7;
 
 fn print_help(program: &str) {
     println!("Usage: {program} [OPTIONS]");
@@ -191,6 +199,10 @@ enum SoundKind {
 struct SoundEvent {
     kind: SoundKind,
     player: Option<i32>,
+    /// Explicit world-space source. `None` resolves through `player` at drain
+    /// time (eye for weapon fire, feet for other sounds), falling back to the
+    /// listener for sounds the local player makes.
+    position: Option<Vector3>,
 }
 
 /// Authoritative-world events that spawn client-side visual effects.
@@ -219,11 +231,12 @@ struct AudioQueue {
 }
 
 impl AudioQueue {
-    fn push(&self, kind: SoundKind, player: Option<i32>) {
-        self.events
-            .lock()
-            .unwrap()
-            .push(SoundEvent { kind, player });
+    fn push(&self, kind: SoundKind, player: Option<i32>, position: Option<Vector3>) {
+        self.events.lock().unwrap().push(SoundEvent {
+            kind,
+            player,
+            position,
+        });
     }
 
     fn push_effect(&self, effect: EffectSpawn) {
@@ -233,35 +246,36 @@ impl AudioQueue {
 
 impl WorldListener for AudioQueue {
     fn player_made_footstep(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::Footstep), Some(player_id));
+        self.push(SoundKind::Sfx(Sfx::Footstep), Some(player_id), None);
     }
 
     fn player_landed(&mut self, player_id: i32, hurt: bool) {
         self.push(
             SoundKind::Sfx(if hurt { Sfx::Hit } else { Sfx::Footstep }),
             Some(player_id),
+            None,
         );
     }
 
     fn player_fired_weapon(&mut self, player_id: i32) {
-        self.push(SoundKind::WeaponFire, Some(player_id));
+        self.push(SoundKind::WeaponFire, Some(player_id), None);
         self.push_effect(EffectSpawn::WeaponFire { player: player_id });
     }
 
     fn player_dry_fired_weapon(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::UiClick), Some(player_id));
+        self.push(SoundKind::Sfx(Sfx::UiClick), Some(player_id), None);
     }
 
     fn player_reloading_weapon(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::Reload), Some(player_id));
+        self.push(SoundKind::Sfx(Sfx::Reload), Some(player_id), None);
     }
 
     fn player_reloaded_weapon(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::Reload), Some(player_id));
+        self.push(SoundKind::Sfx(Sfx::Reload), Some(player_id), None);
     }
 
     fn player_threw_grenade(&mut self, player_id: i32, _grenade: Option<&osp_client::Grenade>) {
-        self.push(SoundKind::Sfx(Sfx::UiClick), Some(player_id));
+        self.push(SoundKind::Sfx(Sfx::UiClick), Some(player_id), None);
     }
 
     fn player_hit_block_with_spade(
@@ -271,7 +285,11 @@ impl WorldListener for AudioQueue {
         block_pos: IntVector3,
         normal: IntVector3,
     ) {
-        self.push(SoundKind::Sfx(Sfx::BlockDestroy), Some(player_id));
+        self.push(
+            SoundKind::Sfx(Sfx::BlockDestroy),
+            Some(player_id),
+            Some(hit_pos),
+        );
         self.push_effect(EffectSpawn::BlockHit {
             position: hit_pos,
             block: block_pos,
@@ -280,7 +298,7 @@ impl WorldListener for AudioQueue {
     }
 
     fn bullet_hit_block(&mut self, hit_pos: Vector3, block_pos: IntVector3, normal: IntVector3) {
-        self.push(SoundKind::Sfx(Sfx::BlockDestroy), None);
+        self.push(SoundKind::Sfx(Sfx::BlockDestroy), None, Some(hit_pos));
         self.push_effect(EffectSpawn::BlockHit {
             position: hit_pos,
             block: block_pos,
@@ -296,7 +314,11 @@ impl WorldListener for AudioQueue {
     }
 
     fn grenade_exploded(&mut self, grenade: &osp_client::Grenade) {
-        self.push(SoundKind::Sfx(Sfx::Explosion), None);
+        self.push(
+            SoundKind::Sfx(Sfx::Explosion),
+            None,
+            Some(grenade.position()),
+        );
         self.push_effect(EffectSpawn::Explosion {
             position: grenade.position(),
         });
@@ -314,11 +336,11 @@ impl WorldListener for AudioQueue {
         _source_given: bool,
         _source: Vector3,
     ) {
-        self.push(SoundKind::Sfx(Sfx::Hit), None);
+        self.push(SoundKind::Sfx(Sfx::Hit), None, None);
     }
 
     fn local_player_build_error(&mut self, _reason: BuildFailureReason) {
-        self.push(SoundKind::Sfx(Sfx::UiClick), None);
+        self.push(SoundKind::Sfx(Sfx::UiClick), None, None);
     }
 }
 
@@ -843,36 +865,27 @@ impl Graphics {
             .map(|player| model_weapon(player.weapon_type(), player.tool()))
     }
 
-    fn spatial(&self, player: Option<i32>) -> (f32, f32) {
+    /// The local player's ears: eye position and look direction.
+    ///
+    /// `up` is world Z, matching `Player::right`, so the stereo field stays
+    /// level even when the player looks up or down.
+    fn listener(&self) -> Option<Listener> {
         let world = self.game.client_world();
-        let Some(local_index) = world.local_player_index() else {
-            return (0.0, 0.7);
-        };
-        let Some(local) = world.get_player(local_index) else {
-            return (0.0, 0.7);
-        };
-        let Some(id) = player else {
-            return (0.0, 0.7);
-        };
-        if id as usize == local_index {
-            return (0.0, 0.8);
-        }
-        let Some(other) = world.get_player(id as usize) else {
-            return (0.0, 0.7);
-        };
-        let rel = other.position() - local.position();
-        let distance = rel.length();
-        let pan = if distance > 0.01 {
-            (Vector3::dot(rel, local.right()) / distance).clamp(-1.0, 1.0)
-        } else {
-            0.0
-        };
-        let gain = (1.0 / (1.0 + distance * 0.12)).clamp(0.05, 1.0);
-        (pan, gain)
+        let local = world.local_player_index()?;
+        let player = world.get_player(local)?;
+        Some(Listener::new(
+            player.eye(),
+            player.front(),
+            Vector3::make(0.0, 0.0, 1.0),
+        ))
     }
 
     fn drain_audio(&mut self) {
         let events: Vec<SoundEvent> = self.audio_queue.lock().unwrap().drain(..).collect();
+        if events.is_empty() {
+            return;
+        }
+        let listener = self.listener();
         let mut sounds = Vec::with_capacity(events.len());
         for event in events {
             let sfx = match event.kind {
@@ -891,8 +904,34 @@ impl Graphics {
                     None => Sfx::RifleShot,
                 },
             };
-            let (pan, gain) = self.spatial(event.player);
-            sounds.push((sfx, gain, pan));
+
+            let source = event.position.or_else(|| {
+                let player = self
+                    .game
+                    .client_world()
+                    .get_player(event.player? as usize)?;
+                Some(match event.kind {
+                    // Shots ring out at the muzzle, near the eye.
+                    SoundKind::WeaponFire => player.eye(),
+                    // Footsteps and handling noise come from the feet/body.
+                    _ => player.position(),
+                })
+            });
+
+            let (gain, pan) = match listener {
+                Some(listener) => {
+                    // A sound with no known source (local hurt, build errors)
+                    // originates at the listener: centered and at full gain.
+                    let source = source.unwrap_or(listener.position);
+                    let params = spatialize(&listener, source, AUDIO_MAX_DISTANCE, AUDIO_ROLLOFF);
+                    (params.gain, params.pan)
+                }
+                // No live local player yet: keep the sound audible and centered.
+                None => (AUDIO_FALLBACK_GAIN, 0.0),
+            };
+            if gain > 0.0 {
+                sounds.push((sfx, gain, pan));
+            }
         }
         let Some(audio) = self.audio.as_mut() else {
             return;

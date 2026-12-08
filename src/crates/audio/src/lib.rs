@@ -8,6 +8,7 @@
 #[cfg(feature = "playback")]
 pub mod device;
 pub mod mixer;
+pub mod spatial;
 pub mod synth;
 
 #[cfg(feature = "playback")]

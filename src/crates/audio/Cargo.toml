@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 cpal = { version = "0.18", optional = true }
+osp-core = { path = "../core" }
 
 [features]
 default = ["playback"]
