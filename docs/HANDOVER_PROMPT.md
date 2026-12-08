@@ -67,7 +67,7 @@ rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
 
 As of the last handover update:
 
-- **362 tests passing** with `cargo test --workspace -j1`, no warnings.
+- **370 tests passing** with `cargo test --workspace -j1`, no warnings.
 - Single-player local match with bots, CTF/TC rules, captures, rounds,
   respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
   block cursor, effects, sky, water and 3D audio.
