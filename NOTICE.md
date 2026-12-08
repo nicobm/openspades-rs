@@ -20,3 +20,16 @@ This repository contains no assets from the original game: no maps, textures,
 models, sounds or localization catalogs. The world is generated procedurally
 by Rust code. Any future assets must be free-culture (for example CC0 or
 CC-BY-SA) and compatible with the GPL.
+
+Server reference
+----------------
+The Rust server in src/server is a behavioral reimplementation of
+piqueserver (https://github.com/piqueserver/piqueserver), Copyright the
+piqueserver contributors, licensed GPL-3.0. No Python code is included or
+executed by the game.
+
+ENet reference
+--------------
+The Rust ENet implementation in src/crates/enet reimplements the protocol and
+range coder from ENet (https://github.com/lsalzman/enet), Copyright (c)
+2002-2024 Lee Salzman and contributors, MIT license. No C code is linked.

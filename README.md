@@ -34,6 +34,7 @@ system runtime has to be installed.
 12. [Contributing](#12-contributing)
 13. [License](#13-license)
 14. [Links](#14-links)
+15. [Credits and acknowledgements](#15-credits-and-acknowledgements)
 
 ---
 
@@ -356,3 +357,26 @@ in code. Any future assets must be free-culture and GPL-compatible.
 - Upstream repository: <https://github.com/yvt/openspades>
 - Community: <https://buildandshoot.com>
 - Rust port map: [`src/MAP.md`](src/MAP.md)
+
+## 15. Credits and acknowledgements
+
+OpenSpades RS is an independent Rust rewrite. Its behavior is based on these
+free-software projects; this repository contains Rust rewrites, not their
+original source or assets.
+
+- **OpenSpades** — the original client, by yvt and contributors.
+  <https://github.com/yvt/openspades> — GPL-3.0-or-later. Used as the
+  reference for the client, rendering, simulation, protocol and UI behavior.
+- **piqueserver** — the Python Ace of Spades 0.75 server, by the piqueserver
+  contributors. <https://github.com/piqueserver/piqueserver> — GPL-3.0.
+  Used as the behavioral reference for the Rust server in `src/server`.
+- **Ace of Spades 0.75, pyspades and pysnip** — Ben Aksoy, Mathias Kaerlev and
+  contributors. The protocol, game rules and voxel formats originate there.
+- **ENet** — reliable UDP protocol and range coder, by Lee Salzman and
+  contributors (<https://github.com/lsalzman/enet>, MIT). The Rust port in
+  `src/crates/enet` reimplements the wire protocol and range coder; no C code
+  is linked.
+
+These licenses are compatible with this project's **GPL-3.0-or-later**
+license. See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md) for the
+full texts and attribution.
