@@ -10,6 +10,7 @@ window with a local match against bots.
     ./agent_tools/playtest.py --no-build       # run the existing binary
     ./agent_tools/playtest.py --jobs 2         # more RAM available
     ./agent_tools/playtest.py --bots 12        # more bots
+    ./agent_tools/playtest.py --connect aos://127.0.0.1:32887:0.75
     ./agent_tools/playtest.py -- --version     # extra args to the game
 
 End users should use `python3 build.py` (Flatpak) instead.
@@ -63,6 +64,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--clean", action="store_true", help="cargo clean before building")
     parser.add_argument("--jobs", type=int, default=1, help="parallel rustc jobs (default 1)")
     parser.add_argument("--bots", type=int, default=10, help="bots in the local match (default 10)")
+    parser.add_argument(
+        "--connect",
+        metavar="AOS_URL",
+        help="join a remote server, e.g. aos://127.0.0.1:32887:0.75",
+    )
     args = parser.parse_args(argv)
 
     if any(arg == "--headless" for arg in extra):
@@ -107,6 +113,8 @@ def main(argv: list[str]) -> int:
     print()
 
     game_args = ["--bots", str(args.bots), *extra]
+    if args.connect:
+        game_args.extend(["--connect", args.connect])
     return subprocess.run([str(binary), *game_args], cwd=ROOT, env=env).returncode
 
 

@@ -28,6 +28,7 @@ Examples:
 
 ```bash
 ./agent_tools/playtest.py                    # build + play (windowed)
+./agent_tools/playtest.py --connect aos://127.0.0.1:32887:0.75
 ./agent_tools/server.py                      # build + run the server (10 bots)
 ./agent_tools/server.py --port 32890 --mode tc --bots 16
 ./agent_tools/build_native.py                # release build + tests
