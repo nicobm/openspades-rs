@@ -73,8 +73,13 @@ impl LocalServer {
         self.bots.len()
     }
 
-    /// Spawns a bot on the terrain and registers it in the world.
-    pub fn add_bot(&mut self, team: i32) -> CoreResult<i32> {
+    /// Spawns a player on the terrain and registers it in the world.
+    pub fn spawn_player(
+        &mut self,
+        team: i32,
+        weapon: WeaponType,
+        name: &str,
+    ) -> CoreResult<i32> {
         let player_id = self.next_player_id;
         self.next_player_id += 1;
 
@@ -83,26 +88,46 @@ impl LocalServer {
         let position = Vector3::make(x as f32 + 0.5, y as f32 + 0.5, ground as f32 + 1.0);
 
         let color = self.world.get_team(team).color;
-        let mut player = Player::new(
-            &self.world,
-            player_id,
-            WeaponType::Rifle,
-            team,
-            position,
-            color,
-        )?;
+        let mut player = Player::new(&self.world, player_id, weapon, team, position, color)?;
         player.set_tool(&mut self.world, ToolType::Weapon)?;
         self.world
             .set_player(player_id as usize, Some(player))?;
 
-        let name = BOT_NAMES[self.name_counter % BOT_NAMES.len()].to_owned();
-        self.name_counter += 1;
         if let Some(persistent) = self.world.player_persistent_mut(player_id as usize) {
-            persistent.name = name;
+            persistent.name = name.to_owned();
         }
-
-        self.bots.push(Bot::new(player_id, (player_id as f32) * 0.7));
         Ok(player_id)
+    }
+
+    /// Spawns a bot on the terrain and registers it in the world.
+    pub fn add_bot(&mut self, team: i32) -> CoreResult<i32> {
+        let name = BOT_NAMES[self.name_counter % BOT_NAMES.len()];
+        self.name_counter += 1;
+        let player_id = self.spawn_player(team, WeaponType::Rifle, name)?;
+        self.bots
+            .push(Bot::new(player_id, (player_id as f32) * 0.7));
+        Ok(player_id)
+    }
+
+    /// Sets a player's movement/fire input (used by the local human player).
+    pub fn set_player_input(
+        &mut self,
+        player_id: i32,
+        input: osp_client::PlayerInput,
+        weapon_input: osp_client::WeaponInput,
+    ) -> CoreResult<()> {
+        self.world
+            .with_player_mut(player_id as usize, |player, world| {
+                let _ = player.set_input(world, input);
+                let _ = player.set_weapon_input(world, weapon_input);
+            })
+            .ok_or_else(|| {
+                CoreError::new(
+                    "RuntimeError",
+                    format!("player {player_id} does not exist"),
+                )
+            })?;
+        Ok(())
     }
 
     pub fn spawn_default_bots(&mut self, count: usize) -> CoreResult<()> {
@@ -263,6 +288,7 @@ impl LocalServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use osp_client::{PlayerInput, WeaponInput};
 
     fn server() -> LocalServer {
         let mut server = LocalServer::new(GameMap::new());
@@ -292,6 +318,29 @@ mod tests {
             .map(|id| server.world().get_player(id).unwrap().position())
             .collect();
         assert!(before != after);
+    }
+
+    #[test]
+    fn human_player_receives_input() {
+        let mut server = LocalServer::new(GameMap::new());
+        let id = server
+            .spawn_player(0, WeaponType::Rifle, "Player")
+            .unwrap();
+        let before = server.world().get_player(id as usize).unwrap().position();
+        server
+            .set_player_input(
+                id,
+                PlayerInput {
+                    move_forward: true,
+                    sprint: true,
+                    ..Default::default()
+                },
+                WeaponInput::default(),
+            )
+            .unwrap();
+        server.advance(1.0).unwrap();
+        let after = server.world().get_player(id as usize).unwrap().position();
+        assert_ne!(before, after);
     }
 
     #[test]
