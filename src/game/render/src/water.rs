@@ -1,4 +1,4 @@
-//! Transparent water plane at the OpenSpades water level (`z = 63`).
+//! Transparent water plane at the world bottom water level (`z = 0`).
 //!
 //! The plane covers the whole map with a static vertex/index grid. A time
 //! uniform drives a small sine/cosine wave in the vertex shader, and the
@@ -18,11 +18,11 @@ use crate::terrain::{MAP_HEIGHT, MAP_WIDTH};
 
 pub const SHADER: &str = include_str!("water.wgsl");
 
-/// OpenSpades water level: blocks at this height form the surface.
-pub const WATER_LEVEL: f32 = 63.0;
-/// Tiny lift above [`WATER_LEVEL`] so the plane never z-fights with a terrain
-/// top face at exactly `z = 63`, while still sitting below the top of the
-/// surface blocks (`z = 64`).
+/// Water level in the port's Z-up world. OpenSpades' VOXLAP level 63 is the
+/// bottom of the map, which maps to z = 0 after the map's z flip.
+pub const WATER_LEVEL: f32 = 0.0;
+/// Tiny lift above [`WATER_LEVEL`] so the plane never z-fights with the map
+/// floor.
 pub const WATER_SURFACE_OFFSET: f32 = 0.05;
 /// Grid resolution of the default water plane (cells per map axis).
 pub const DEFAULT_RESOLUTION: u32 = 64;
