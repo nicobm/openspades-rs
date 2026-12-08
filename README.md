@@ -77,7 +77,7 @@ The migration is tracked wave by wave in
 > crate, a local first-person match against bots, and a standalone ENet/UDP
 > server are implemented and tested. The client interoperates with a real
 > piqueserver 1.4.2. Advanced render passes are deferred. See `src/MAP.md` for
-> the exact state; the full workspace currently passes **399 tests**.
+> the exact state; the full workspace currently passes **428 tests**.
 
 ## 3. Features
 

@@ -95,7 +95,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
 | Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
-| Workspace tests | all crates | 399 passing | `cargo test --workspace -j1` |
+| Workspace tests | all crates | 428 passing | `cargo test --workspace -j1` |
 | piqueserver validation | `osp-net` probe | done | 0.75 handshake, map, join, chat (piqueserver 1.4.2) |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |
