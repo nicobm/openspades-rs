@@ -122,14 +122,18 @@ impl LocalServer {
         world.set_fog_color(IntVector3::make(128, 160, 190));
 
         let spawns = [base_position(&world, 0), base_position(&world, 1)];
+        let ground = [
+            ground_position(&world, team_base_xy(0).0, team_base_xy(0).1),
+            ground_position(&world, team_base_xy(1).0, team_base_xy(1).1),
+        ];
         let (_, rules) = match mode {
             GameModeType::Ctf => {
                 let mut ctf = CtfGameMode::new();
                 ctf.capture_limit = DEFAULT_CTF_CAPTURE_LIMIT;
-                for (index, spawn) in spawns.iter().enumerate() {
+                for (index, position) in ground.iter().enumerate() {
                     let team = ctf.team_mut(index);
-                    team.base_pos = *spawn;
-                    team.flag_pos = *spawn;
+                    team.base_pos = *position;
+                    team.flag_pos = *position;
                 }
                 world.set_mode(Some(Box::new(ctf)));
                 let mut rules = MatchRules::new(GameModeType::Ctf, DEFAULT_CTF_CAPTURE_LIMIT);
@@ -676,12 +680,21 @@ fn base_position(world: &World, team: i32) -> Vector3 {
     standing_position(world, x, y)
 }
 
+/// The top surface of the terrain column, for flags, checkpoints and pads.
+fn ground_position(world: &World, x: i32, y: i32) -> Vector3 {
+    Vector3::make(
+        x as f32 + 0.5,
+        y as f32 + 0.5,
+        ground_height(world, x, y) as f32 + 1.01,
+    )
+}
+
 /// Neutral TC points, spread over the playable area.
 fn terrain_positions(world: &World) -> Vec<Vector3> {
     const POINTS: [(i32, i32); 5] = [(256, 256), (256, 224), (256, 288), (224, 256), (288, 256)];
     POINTS
         .iter()
-        .map(|&(x, y)| standing_position(world, x, y))
+        .map(|&(x, y)| ground_position(world, x, y))
         .collect()
 }
 

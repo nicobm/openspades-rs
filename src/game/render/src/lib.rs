@@ -24,9 +24,9 @@ pub use effects::{
 };
 pub use headless::{HeadlessImage, render as render_headless};
 pub use models::{
-    ModelMesh, ModelVertex, PlayerModel, PlayerModelRenderer, ViewmodelPose, WeaponKind,
-    build_player_mesh, build_player_model, build_viewmodel, build_viewmodel_posed, team_color,
-    viewmodel_muzzle, viewmodel_muzzle_posed,
+    MapObjectKind, MapObjectModel, ModelMesh, ModelVertex, PlayerModel, PlayerModelRenderer,
+    ViewmodelPose, WeaponKind, build_map_object_mesh, build_player_mesh, build_player_model,
+    build_viewmodel, build_viewmodel_posed, team_color, viewmodel_muzzle, viewmodel_muzzle_posed,
 };
 pub use overlay::OverlayRenderer;
 pub use renderer::Renderer;

@@ -12,7 +12,9 @@ use wgpu::util::DeviceExt;
 use crate::camera::Camera;
 use crate::device::Gpu;
 use crate::effects::{EffectInstance, EffectRenderer};
-use crate::models::{DEPTH_FORMAT, PlayerModel, PlayerModelRenderer, ViewmodelPose, WeaponKind};
+use crate::models::{
+    DEPTH_FORMAT, MapObjectModel, PlayerModel, PlayerModelRenderer, ViewmodelPose, WeaponKind,
+};
 use crate::overlay::OverlayRenderer;
 use crate::sky::{SkyRenderer, SkySettings};
 use crate::terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh_region};
@@ -557,10 +559,11 @@ impl Renderer {
         )
     }
 
-    /// Like [`Renderer::encode_with_players`], but animates the first-person
-    /// viewmodel with `pose` (walk bob, mouse sway, recoil, reload, crouch).
+    /// Like [`Renderer::encode_with_players_posed`], but also draws the
+    /// procedural CTF/TC map objects (intel flags and checkpoints) in the
+    /// opaque model pass, after the players and before the viewmodel/effects.
     #[allow(clippy::too_many_arguments)]
-    pub fn encode_with_players_posed(
+    pub fn encode_with_players_objects(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -568,6 +571,7 @@ impl Renderer {
         size: (u32, u32),
         camera: &Camera,
         players: &[PlayerModel],
+        map_objects: &[MapObjectModel],
         viewmodel: Option<WeaponKind>,
         pose: &ViewmodelPose,
         effects: &[EffectInstance],
@@ -584,6 +588,16 @@ impl Renderer {
         if !players.is_empty() {
             self.models.update_players(device, players);
             self.models.encode(
+                queue,
+                &mut encoder,
+                view,
+                &self.depth_view,
+                &view_projection,
+            );
+        }
+        if !map_objects.is_empty() {
+            self.models.update_map_objects(device, map_objects);
+            self.models.encode_map_objects(
                 queue,
                 &mut encoder,
                 view,
@@ -615,6 +629,37 @@ impl Renderer {
             self.overlay.encode(&mut encoder, view);
         }
         encoder.finish()
+    }
+
+    /// Like [`Renderer::encode_with_players`], but animates the first-person
+    /// viewmodel with `pose` (walk bob, mouse sway, recoil, reload, crouch).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_players_posed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+        players: &[PlayerModel],
+        viewmodel: Option<WeaponKind>,
+        pose: &ViewmodelPose,
+        effects: &[EffectInstance],
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> wgpu::CommandBuffer {
+        self.encode_with_players_objects(
+            device,
+            queue,
+            view,
+            size,
+            camera,
+            players,
+            &[],
+            viewmodel,
+            pose,
+            effects,
+            overlay,
+        )
     }
 
     pub fn draw(&mut self, gpu: &mut Gpu, camera: &Camera) -> Result<(), String> {
@@ -665,6 +710,44 @@ impl Renderer {
         )
     }
 
+    /// Like [`Renderer::draw_with_players_posed`], but also draws the
+    /// procedural CTF/TC map objects.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_players_objects(
+        &mut self,
+        gpu: &mut Gpu,
+        camera: &Camera,
+        players: &[PlayerModel],
+        map_objects: &[MapObjectModel],
+        viewmodel: Option<WeaponKind>,
+        pose: &ViewmodelPose,
+        effects: &[EffectInstance],
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> Result<(), String> {
+        let Some(frame) = gpu.acquire()? else {
+            return Ok(());
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let command = self.encode_with_players_objects(
+            &gpu.device,
+            &gpu.queue,
+            &view,
+            gpu.size(),
+            camera,
+            players,
+            map_objects,
+            viewmodel,
+            pose,
+            effects,
+            overlay,
+        );
+        gpu.queue.submit(Some(command));
+        gpu.present(frame);
+        Ok(())
+    }
+
     /// Like [`Renderer::draw_with_players`], but animates the local viewmodel
     /// with `pose`.
     #[allow(clippy::too_many_arguments)]
@@ -678,27 +761,7 @@ impl Renderer {
         effects: &[EffectInstance],
         overlay: Option<&osp_core::bitmap::Bitmap>,
     ) -> Result<(), String> {
-        let Some(frame) = gpu.acquire()? else {
-            return Ok(());
-        };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let command = self.encode_with_players_posed(
-            &gpu.device,
-            &gpu.queue,
-            &view,
-            gpu.size(),
-            camera,
-            players,
-            viewmodel,
-            pose,
-            effects,
-            overlay,
-        );
-        gpu.queue.submit(Some(command));
-        gpu.present(frame);
-        Ok(())
+        self.draw_with_players_objects(gpu, camera, players, &[], viewmodel, pose, effects, overlay)
     }
 }
 

@@ -321,6 +321,14 @@ impl Xform {
         }
     }
 
+    /// Uniform scale around the local origin.
+    fn scale(factor: f32) -> Self {
+        Xform {
+            m: [[factor, 0.0, 0.0], [0.0, factor, 0.0], [0.0, 0.0, factor]],
+            t: [0.0, 0.0, 0.0],
+        }
+    }
+
     /// Places local model space (X right, Y forward, Z up) in the world.
     fn basis(position: Vector3, front: Vector3) -> Self {
         let mut forward = Vector3::make(front.x, front.y, 0.0);
@@ -570,6 +578,133 @@ fn push_held_weapon(mesh: &mut ModelMesh, body: &Xform, kind: WeaponKind, z: f32
             );
         }
         WeaponKind::None => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Map objects (CTF intel and checkpoints, TC territories)
+// ---------------------------------------------------------------------------
+
+/// The two procedural map objects, matching the C++ models
+/// `Models/MapObjects/CheckPoint.kv6` and `Models/MapObjects/Intel.kv6`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapObjectKind {
+    /// A flat colored base/pad with a short marker post: a team base or a TC
+    /// territory checkpoint.
+    Checkpoint,
+    /// A small flag: a pole, a cloth in the team color and a tiny dark base.
+    Intel,
+}
+
+/// Visual input for one map object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapObjectModel {
+    /// Ground-level placement, matching `CtfTeam::base_pos`/`flag_pos` and
+    /// `TcTerritory::pos` (z is up).
+    pub position: Vector3,
+    pub kind: MapObjectKind,
+    /// Base color before per-face shading. Team color for both objects.
+    pub color: [f32; 3],
+    /// Rotation around the vertical axis in radians.
+    pub yaw: f32,
+    /// Uniform size multiplier; generated geometry is already world-sized.
+    pub scale: f32,
+}
+
+impl MapObjectModel {
+    pub fn checkpoint(position: Vector3, color: [f32; 3]) -> Self {
+        Self {
+            position,
+            kind: MapObjectKind::Checkpoint,
+            color,
+            yaw: 0.0,
+            scale: 1.0,
+        }
+    }
+
+    pub fn intel(position: Vector3, color: [f32; 3]) -> Self {
+        Self {
+            position,
+            kind: MapObjectKind::Intel,
+            color,
+            yaw: 0.0,
+            scale: 1.0,
+        }
+    }
+}
+
+/// Boxes generated for one checkpoint: pad, post and marker cap.
+pub const CHECKPOINT_BOXES: usize = 3;
+/// Boxes generated for one intel: base, pole and cloth.
+pub const INTEL_BOXES: usize = 3;
+
+/// Builds one mesh holding every map object in `objects` (one draw call).
+pub fn build_map_object_mesh(objects: &[MapObjectModel]) -> ModelMesh {
+    let mut mesh = ModelMesh::default();
+    for object in objects {
+        push_map_object_into(&mut mesh, object);
+    }
+    mesh
+}
+
+fn push_map_object_into(mesh: &mut ModelMesh, object: &MapObjectModel) {
+    let placed = Xform::translate([object.position.x, object.position.y, object.position.z])
+        .then(&Xform::rotate_z(object.yaw, [0.0, 0.0, 0.0]))
+        .then(&Xform::scale(object.scale.max(0.0)));
+
+    match object.kind {
+        MapObjectKind::Checkpoint => {
+            // 1.2 × 1.2 pad, a short post and a brighter cap, so the owner
+            // color is visible both from above and from the side.
+            push_box(
+                mesh,
+                &placed,
+                [-0.60, -0.60, 0.0],
+                [0.60, 0.60, 0.08],
+                object.color,
+            );
+            push_box(
+                mesh,
+                &placed,
+                [-0.08, -0.08, 0.08],
+                [0.08, 0.08, 0.82],
+                object.color,
+            );
+            push_box(
+                mesh,
+                &placed,
+                [-0.18, -0.18, 0.82],
+                [0.18, 0.18, 0.98],
+                scaled(object.color, 1.35),
+            );
+        }
+        MapObjectKind::Intel => {
+            const INTEL_POLE: [f32; 3] = [0.82, 0.83, 0.86];
+            const INTEL_BASE: [f32; 3] = [0.16, 0.17, 0.20];
+            // Small dark stand and a light pole; the cloth carries the team
+            // color and is the part read from a distance.
+            push_box(
+                mesh,
+                &placed,
+                [-0.16, -0.16, 0.0],
+                [0.16, 0.16, 0.05],
+                INTEL_BASE,
+            );
+            push_box(
+                mesh,
+                &placed,
+                [-0.025, -0.025, 0.05],
+                [0.025, 0.025, 1.20],
+                INTEL_POLE,
+            );
+            push_box(
+                mesh,
+                &placed,
+                [0.025, -0.015, 0.70],
+                [0.62, 0.015, 1.08],
+                object.color,
+            );
+        }
     }
 }
 
@@ -883,6 +1018,9 @@ pub struct PlayerModelRenderer {
     scene_vertices: wgpu::Buffer,
     scene_indices: wgpu::Buffer,
     scene_index_count: u32,
+    map_vertices: wgpu::Buffer,
+    map_indices: wgpu::Buffer,
+    map_index_count: u32,
     viewmodel_vertices: wgpu::Buffer,
     viewmodel_indices: wgpu::Buffer,
     viewmodel_index_count: u32,
@@ -950,6 +1088,8 @@ impl PlayerModelRenderer {
         let empty = ModelMesh::default();
         let (scene_vertices, scene_indices, _) =
             create_model_buffers(device, &empty, "empty players");
+        let (map_vertices, map_indices, _) =
+            create_model_buffers(device, &empty, "empty map objects");
         let (viewmodel_vertices, viewmodel_indices, _) =
             create_model_buffers(device, &empty, "empty viewmodel");
 
@@ -963,6 +1103,9 @@ impl PlayerModelRenderer {
             scene_vertices,
             scene_indices,
             scene_index_count: 0,
+            map_vertices,
+            map_indices,
+            map_index_count: 0,
             viewmodel_vertices,
             viewmodel_indices,
             viewmodel_index_count: 0,
@@ -1044,6 +1187,15 @@ impl PlayerModelRenderer {
         self.scene_index_count = count;
     }
 
+    /// Rebuilds the dynamic buffer that holds the CTF/TC map objects.
+    pub fn update_map_objects(&mut self, device: &wgpu::Device, objects: &[MapObjectModel]) {
+        let mesh = build_map_object_mesh(objects);
+        let (vertices, indices, count) = create_model_buffers(device, &mesh, "map object vertices");
+        self.map_vertices = vertices;
+        self.map_indices = indices;
+        self.map_index_count = count;
+    }
+
     /// Rebuilds the first-person viewmodel buffer.
     pub fn update_viewmodel(&mut self, device: &wgpu::Device, weapon: WeaponKind) {
         self.update_viewmodel_posed(device, weapon, &ViewmodelPose::default());
@@ -1073,7 +1225,57 @@ impl PlayerModelRenderer {
         depth_view: &wgpu::TextureView,
         view_projection: &Matrix4,
     ) {
-        if self.scene_index_count == 0 {
+        self.encode_scene_pass(
+            queue,
+            encoder,
+            view,
+            depth_view,
+            view_projection,
+            "player model pass",
+            &self.scene_vertices,
+            &self.scene_indices,
+            self.scene_index_count,
+        );
+    }
+
+    /// Records the map-object pass (CTF intel and checkpoints, TC territory
+    /// checkpoints) with the same depth state as the player pass. Objects are
+    /// occluded by the terrain and can occlude players drawn before them.
+    pub fn encode_map_objects(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        view_projection: &Matrix4,
+    ) {
+        self.encode_scene_pass(
+            queue,
+            encoder,
+            view,
+            depth_view,
+            view_projection,
+            "map object pass",
+            &self.map_vertices,
+            &self.map_indices,
+            self.map_index_count,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_scene_pass(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        view_projection: &Matrix4,
+        label: &'static str,
+        vertices: &wgpu::Buffer,
+        indices: &wgpu::Buffer,
+        index_count: u32,
+    ) {
+        if index_count == 0 {
             return;
         }
         queue.write_buffer(
@@ -1083,7 +1285,7 @@ impl PlayerModelRenderer {
         );
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("player model pass"),
+            label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
@@ -1107,9 +1309,9 @@ impl PlayerModelRenderer {
         });
         pass.set_pipeline(&self.scene_pipeline);
         pass.set_bind_group(0, &self.scene_bind_group, &[]);
-        pass.set_vertex_buffer(0, self.scene_vertices.slice(..));
-        pass.set_index_buffer(self.scene_indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.scene_index_count, 0, 0..1);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..index_count, 0, 0..1);
     }
 
     /// Records the viewmodel pass with the camera projection only.
@@ -1628,5 +1830,104 @@ mod tests {
     fn shader_exposes_both_entry_points() {
         assert!(SHADER.contains("fn vs_main"));
         assert!(SHADER.contains("fn fs_main"));
+    }
+
+    fn has_base_color(mesh: &ModelMesh, color: [f32; 3]) -> bool {
+        // The front face has shade 1.0, so the unshaded base color appears
+        // exactly once per box.
+        mesh.vertices
+            .iter()
+            .any(|v| (0..3).all(|axis| (v.color[axis] - color[axis]).abs() < 1e-4))
+    }
+
+    #[test]
+    fn empty_map_object_list_builds_an_empty_mesh() {
+        assert!(build_map_object_mesh(&[]).is_empty());
+    }
+
+    #[test]
+    fn checkpoint_is_a_pad_post_and_cap() {
+        let color = [0.25, 0.38, 0.80];
+        let mesh = build_map_object_mesh(&[MapObjectModel::checkpoint(
+            Vector3::make(10.0, 20.0, 3.0),
+            color,
+        )]);
+        assert!(!mesh.is_empty());
+        assert_eq!(mesh.vertices.len(), CHECKPOINT_BOXES * VERTICES_PER_BOX);
+        assert_eq!(mesh.indices.len(), CHECKPOINT_BOXES * INDICES_PER_BOX);
+        let limit = mesh.vertices.len() as u32;
+        assert!(mesh.indices.iter().all(|index| *index < limit));
+        assert!(has_base_color(&mesh, color));
+
+        let (min, max) = mesh_bounds(&mesh);
+        // A wide flat pad around the origin, standing on the ground.
+        assert!((min[0] - 9.4).abs() < 1e-4 && (max[0] - 10.6).abs() < 1e-4);
+        assert!((min[2] - 3.0).abs() < 1e-4);
+        assert!(max[2] > 3.9, "checkpoint has a visible post");
+    }
+
+    #[test]
+    fn intel_is_a_pole_with_a_team_colored_cloth() {
+        let color = [0.30, 0.68, 0.30];
+        let mesh =
+            build_map_object_mesh(&[MapObjectModel::intel(Vector3::make(-4.0, 7.0, 1.5), color)]);
+        assert!(!mesh.is_empty());
+        assert_eq!(mesh.vertices.len(), INTEL_BOXES * VERTICES_PER_BOX);
+        assert_eq!(mesh.indices.len(), INTEL_BOXES * INDICES_PER_BOX);
+        assert!(has_base_color(&mesh, color));
+
+        let (min, max) = mesh_bounds(&mesh);
+        // Taller than wide: a pole with a cloth near the top.
+        assert!(max[2] - min[2] > 1.0);
+        assert!(max[0] - min[0] < 1.0);
+        assert!((min[2] - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn map_object_colors_differ_between_teams() {
+        let blue = [0.25, 0.38, 0.80];
+        let green = [0.30, 0.68, 0.30];
+        let position = Vector3::make(1.0, 2.0, 0.0);
+        let blue_mesh = build_map_object_mesh(&[
+            MapObjectModel::checkpoint(position, blue),
+            MapObjectModel::intel(position, blue),
+        ]);
+        let green_mesh = build_map_object_mesh(&[
+            MapObjectModel::checkpoint(position, green),
+            MapObjectModel::intel(position, green),
+        ]);
+        assert_ne!(blue_mesh, green_mesh);
+        assert!(has_base_color(&blue_mesh, blue));
+        assert!(!has_base_color(&blue_mesh, green));
+        assert!(has_base_color(&green_mesh, green));
+        assert!(!has_base_color(&green_mesh, blue));
+    }
+
+    #[test]
+    fn map_object_yaw_and_scale_transform_the_mesh() {
+        let color = [0.8, 0.2, 0.2];
+        let base = MapObjectModel::intel(Vector3::zero(), color);
+        let turned = MapObjectModel {
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..base
+        };
+        let base_mesh = build_map_object_mesh(&[base]);
+        let turned_mesh = build_map_object_mesh(&[turned]);
+        assert_eq!(base_mesh.vertices.len(), turned_mesh.vertices.len());
+        assert!(
+            base_mesh
+                .vertices
+                .iter()
+                .zip(&turned_mesh.vertices)
+                .any(|(a, b)| (a.position[0] - b.position[0]).abs() > 1e-3
+                    || (a.position[1] - b.position[1]).abs() > 1e-3)
+        );
+
+        let scaled = MapObjectModel { scale: 2.0, ..base };
+        let scaled_mesh = build_map_object_mesh(&[scaled]);
+        let (min, max) = mesh_bounds(&base_mesh);
+        let (scaled_min, scaled_max) = mesh_bounds(&scaled_mesh);
+        assert!((scaled_min[2] - min[2] * 2.0).abs() < 1e-4);
+        assert!((scaled_max[2] - max[2] * 2.0).abs() < 1e-4);
     }
 }

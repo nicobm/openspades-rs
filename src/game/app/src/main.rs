@@ -30,6 +30,7 @@ use osp_client::{
     BlockActionType, BlockHitAction, BuildFailureReason, FallingBlock, GameMap, Grenade, GunCasing,
     HitType, LocalEntity, LocalEntityList, ParticleSpriteEntity, PlayerInput, SmokeSpriteEntity,
     SmokeType, ToolType, Tracer, WeaponInput, WeaponType, WorldListener, game_mode::CtfGameMode,
+    game_mode::TcGameMode,
 };
 use osp_core::bitmap::Bitmap;
 use osp_core::math::{IntVector3, Vector3, Vector4, sample_random_float};
@@ -37,7 +38,9 @@ use osp_net::NetEvent;
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
 use osp_render::effects::{EffectInstance, MuzzleFlash, block_axes, block_cursor, muzzle_flash};
-use osp_render::models::{PlayerModel, ViewmodelPose, WeaponKind, viewmodel_muzzle_posed};
+use osp_render::models::{
+    MapObjectModel, PlayerModel, ViewmodelPose, WeaponKind, team_color, viewmodel_muzzle_posed,
+};
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{
     BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, DamageFeedback, Hud, Menu,
@@ -1805,6 +1808,12 @@ impl Graphics {
         models
     }
 
+    /// Procedural CTF intel/checkpoints and TC territory checkpoints for the
+    /// current client world. Empty for other modes or before the mode exists.
+    fn collect_map_objects(&self) -> Vec<MapObjectModel> {
+        map_objects_from_world(self.game.client_world())
+    }
+
     /// Weapon shown in the local player's hands, when they are alive.
     fn local_viewmodel(&self) -> Option<WeaponKind> {
         self.game
@@ -2809,6 +2818,11 @@ impl ApplicationHandler for App {
                     // screens (remote match started, connection lost).
                     let screen = graphics.screen;
                     let players = graphics.collect_player_models();
+                    let map_objects = if screen == AppScreen::Playing {
+                        graphics.collect_map_objects()
+                    } else {
+                        Vec::new()
+                    };
                     let viewmodel = if screen == AppScreen::Playing {
                         graphics.local_viewmodel()
                     } else {
@@ -2825,10 +2839,11 @@ impl ApplicationHandler for App {
                         ViewmodelPose::default()
                     };
                     let hud_bitmap = graphics.hud_bitmap.as_ref();
-                    if let Err(err) = graphics.renderer.draw_with_players_posed(
+                    if let Err(err) = graphics.renderer.draw_with_players_objects(
                         &mut graphics.gpu,
                         &graphics.camera,
                         &players,
+                        &map_objects,
                         viewmodel,
                         &viewmodel_pose,
                         &effects,
@@ -2875,6 +2890,85 @@ impl ApplicationHandler for App {
 /// Y grows downward, so a downward mouse delta decreases latitude (looks down).
 fn mouse_look_delta(dx: f64, dy: f64) -> (f32, f32) {
     (-(dx as f32) * 0.0025, -(dy as f32) * 0.0025)
+}
+
+/// Builds the procedural map objects for the client world, mirroring
+/// `Client::DrawCTFObjects` and `Client::DrawTCObjects`.
+///
+/// CTF: one checkpoint at each team base, and the intel at its home flag
+/// position only while the *other* team does not carry it. A carried intel is
+/// attached to the carrier's torso in the flag owner's color. TC: one
+/// checkpoint per territory, white when unowned (`owner_team_id == 2`).
+fn map_objects_from_world(world: &osp_client::World) -> Vec<MapObjectModel> {
+    let Some(mode) = world.get_mode() else {
+        return Vec::new();
+    };
+
+    if let Some(ctf) = mode.as_any().downcast_ref::<CtfGameMode>() {
+        let mut objects = Vec::with_capacity(4);
+        for team_index in 0..2usize {
+            let team = ctf.team(team_index);
+            let team_id = team_index as i32;
+            let color = map_object_team_color(world, team_id);
+            objects.push(MapObjectModel::checkpoint(team.base_pos, color));
+
+            // `DrawCTFObjects`: a team's flag is at home unless the other
+            // team carries it.
+            if !ctf.team(1 - team_index).has_intel {
+                objects.push(MapObjectModel::intel(team.flag_pos, color));
+            }
+
+            // `ClientPlayer`: the carried intel uses the other team's color
+            // and is drawn at the carrier's torso.
+            if team.has_intel {
+                let carrier = team.carrier as usize;
+                if let Some(player) = world.get_player(carrier)
+                    && player.is_alive()
+                    && player.team_id() == team_id
+                {
+                    let mut position = player.position();
+                    position.z += 0.70;
+                    let carried_color = map_object_team_color(world, 1 - team_id);
+                    objects.push(MapObjectModel::intel(position, carried_color));
+                }
+            }
+        }
+        return objects;
+    }
+
+    if let Some(tc) = mode.as_any().downcast_ref::<TcGameMode>() {
+        let mut objects = Vec::with_capacity(tc.num_territories());
+        for index in 0..tc.num_territories() {
+            let Some(territory) = tc.territory(index) else {
+                continue;
+            };
+            let color = if (0..2).contains(&territory.owner_team_id) {
+                map_object_team_color(world, territory.owner_team_id)
+            } else {
+                [1.0, 1.0, 1.0]
+            };
+            objects.push(MapObjectModel::checkpoint(territory.pos, color));
+        }
+        return objects;
+    }
+
+    Vec::new()
+}
+
+/// Team color normalized to `0..=1`. Falls back to the renderer palette when
+/// the client world still has the default black team color (no state applied
+/// yet), so the objects never disappear into a black silhouette.
+fn map_object_team_color(world: &osp_client::World, team_id: i32) -> [f32; 3] {
+    let color = world.get_team(team_id).color;
+    if color.x == 0 && color.y == 0 && color.z == 0 {
+        team_color(team_id)
+    } else {
+        [
+            (color.x as f32 / 255.0).clamp(0.0, 1.0),
+            (color.y as f32 / 255.0).clamp(0.0, 1.0),
+            (color.z as f32 / 255.0).clamp(0.0, 1.0),
+        ]
+    }
 }
 
 fn main() -> ExitCode {
@@ -3003,5 +3097,164 @@ mod tests {
         assert_eq!(next_weapon(WeaponType::Rifle), WeaponType::Smg);
         assert_eq!(next_weapon(WeaponType::Smg), WeaponType::Shotgun);
         assert_eq!(next_weapon(WeaponType::Shotgun), WeaponType::Rifle);
+    }
+
+    use osp_client::game_mode::{TcGameMode, TcTerritory};
+    use osp_client::{GameProperties, Player, World};
+    use osp_core::server_address::ProtocolVersion;
+    use osp_render::models::MapObjectKind;
+
+    fn ctf_world() -> World {
+        let mut world = World::new(GameProperties::new(ProtocolVersion::V075));
+        world.get_team_mut(0).color = IntVector3::make(64, 96, 200);
+        world.get_team_mut(1).color = IntVector3::make(80, 180, 80);
+
+        let mut ctf = CtfGameMode::new();
+        for (team, base, flag) in [
+            (
+                0,
+                Vector3::make(100.0, 100.0, 5.0),
+                Vector3::make(104.0, 100.0, 5.0),
+            ),
+            (
+                1,
+                Vector3::make(400.0, 400.0, 6.0),
+                Vector3::make(396.0, 400.0, 6.0),
+            ),
+        ] {
+            let ctf_team = ctf.team_mut(team);
+            ctf_team.base_pos = base;
+            ctf_team.flag_pos = flag;
+        }
+        world.set_mode(Some(Box::new(ctf)));
+        world
+    }
+
+    fn ctf_mode_mut(world: &mut World) -> &mut CtfGameMode {
+        world
+            .get_mode_mut()
+            .expect("ctf mode")
+            .as_any_mut()
+            .downcast_mut::<CtfGameMode>()
+            .expect("ctf mode")
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn map_objects_are_empty_without_a_mode() {
+        let world = World::new(GameProperties::new(ProtocolVersion::V075));
+        assert!(map_objects_from_world(&world).is_empty());
+    }
+
+    #[test]
+    fn ctf_draws_two_checkpoints_and_two_home_flags_with_team_colors() {
+        let world = ctf_world();
+        let objects = map_objects_from_world(&world);
+        assert_eq!(objects.len(), 4);
+
+        // Per team: checkpoint at the base, intel at the home flag.
+        assert_eq!(objects[0].kind, MapObjectKind::Checkpoint);
+        assert_eq!(objects[0].position, Vector3::make(100.0, 100.0, 5.0));
+        assert_eq!(objects[1].kind, MapObjectKind::Intel);
+        assert_eq!(objects[1].position, Vector3::make(104.0, 100.0, 5.0));
+        assert_eq!(objects[2].kind, MapObjectKind::Checkpoint);
+        assert_eq!(objects[2].position, Vector3::make(400.0, 400.0, 6.0));
+        assert_eq!(objects[3].kind, MapObjectKind::Intel);
+        assert_eq!(objects[3].position, Vector3::make(396.0, 400.0, 6.0));
+
+        // Blue vs green, normalized from the world team colors.
+        assert!(close(objects[0].color[0], 64.0 / 255.0));
+        assert!(close(objects[0].color[2], 200.0 / 255.0));
+        assert!(close(objects[2].color[1], 180.0 / 255.0));
+        assert_ne!(objects[0].color, objects[2].color);
+        assert_eq!(objects[0].scale, 1.0);
+        assert_eq!(objects[1].yaw, 0.0);
+    }
+
+    #[test]
+    fn ctf_hides_the_home_flag_of_the_team_being_stolen_from() {
+        let mut world = ctf_world();
+        // Team 1 carries team 0's intel: team 0's home flag disappears.
+        ctf_mode_mut(&mut world).team_mut(1).has_intel = true;
+
+        let objects = map_objects_from_world(&world);
+        assert_eq!(objects.len(), 3);
+        let team0_flag = Vector3::make(104.0, 100.0, 5.0);
+        assert!(
+            !objects
+                .iter()
+                .any(|o| o.kind == MapObjectKind::Intel && o.position == team0_flag),
+            "team 0's flag must be hidden while team 1 carries it"
+        );
+        // Team 1's own flag is still home.
+        assert!(objects.iter().any(|o| {
+            o.kind == MapObjectKind::Intel && o.position == Vector3::make(396.0, 400.0, 6.0)
+        }));
+    }
+
+    #[test]
+    fn ctf_carried_intel_follows_the_carrier_in_the_owner_color() {
+        let mut world = ctf_world();
+        {
+            let team = ctf_mode_mut(&mut world).team_mut(0);
+            team.has_intel = true;
+            team.carrier = 3;
+        }
+        let player = Player::new(
+            &world,
+            3,
+            WeaponType::Rifle,
+            0,
+            Vector3::make(50.0, 60.0, 7.0),
+            IntVector3::make(0, 0, 0),
+        )
+        .expect("player");
+        world.set_player(3, Some(player)).expect("player slot");
+
+        let objects = map_objects_from_world(&world);
+        // Two checkpoints, team 0's home flag (still at home) and the carried
+        // intel; team 1's flag is hidden because team 0 carries it.
+        assert_eq!(objects.len(), 4);
+        let carried = objects
+            .iter()
+            .find(|o| o.kind == MapObjectKind::Intel && close(o.position.z, 7.7))
+            .expect("carried intel");
+        assert!(close(carried.position.x, 50.0));
+        assert!(close(carried.position.y, 60.0));
+        assert!(close(carried.position.z, 7.7), "attached above the torso");
+        // The carried flag wears the color of the team it belongs to.
+        assert!(close(carried.color[1], 180.0 / 255.0));
+    }
+
+    #[test]
+    fn tc_draws_a_checkpoint_per_territory_and_white_when_unowned() {
+        let mut world = World::new(GameProperties::new(ProtocolVersion::V075));
+        world.get_team_mut(0).color = IntVector3::make(64, 96, 200);
+        world.get_team_mut(1).color = IntVector3::make(80, 180, 80);
+
+        let mut tc = TcGameMode::new();
+        for (pos, owner) in [
+            (Vector3::make(10.0, 20.0, 3.0), 0),
+            (Vector3::make(30.0, 40.0, 4.0), 1),
+            (Vector3::make(50.0, 60.0, 5.0), 2),
+        ] {
+            tc.add_territory(TcTerritory {
+                pos,
+                owner_team_id: owner,
+                ..Default::default()
+            });
+        }
+        world.set_mode(Some(Box::new(tc)));
+
+        let objects = map_objects_from_world(&world);
+        assert_eq!(objects.len(), 3);
+        assert!(objects.iter().all(|o| o.kind == MapObjectKind::Checkpoint));
+        assert_eq!(objects[0].position, Vector3::make(10.0, 20.0, 3.0));
+        assert!(close(objects[0].color[0], 64.0 / 255.0));
+        assert!(close(objects[1].color[1], 180.0 / 255.0));
+        assert_eq!(objects[2].color, [1.0, 1.0, 1.0]);
     }
 }
