@@ -13,6 +13,7 @@ use crate::view::{Color, Rect};
 /// What the main menu can ask the application to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuAction {
+    Play,
     JoinServer,
     Preferences,
     Quit,
@@ -21,6 +22,7 @@ pub enum MenuAction {
 impl MenuAction {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Play => "Play",
             Self::JoinServer => "Join server",
             Self::Preferences => "Preferences",
             Self::Quit => "Quit",
@@ -84,6 +86,16 @@ impl Default for Menu {
 }
 
 impl Menu {
+    /// The startup menu shown before the local match: Play, Preferences, Quit.
+    pub fn startup() -> Self {
+        Self::new(vec![
+            MenuItem::new(MenuAction::Play),
+            MenuItem::new(MenuAction::Preferences),
+            MenuItem::new(MenuAction::Quit),
+        ])
+        .with_title("OpenSpades RS")
+    }
+
     /// The default main menu: Join server, Preferences, Quit.
     pub fn main() -> Self {
         Self::new(vec![
@@ -117,6 +129,12 @@ impl Menu {
     pub fn with_font(mut self, font: BitmapFont) -> Self {
         self.font = font;
         self
+    }
+
+    /// Replaces the font used for item labels (the title keeps its larger
+    /// scale). Useful after the application recomputes the UI scale.
+    pub fn set_font(&mut self, font: BitmapFont) {
+        self.font = font;
     }
 
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
@@ -310,5 +328,37 @@ impl Menu {
             footer,
             self.muted_color,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_menu_lists_play_preferences_quit() {
+        let menu = Menu::startup();
+        assert_eq!(menu.title, "OpenSpades RS");
+        let labels: Vec<&str> = menu
+            .items()
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Play", "Preferences", "Quit"]);
+        assert_eq!(menu.selected_action(), Some(MenuAction::Play));
+    }
+
+    #[test]
+    fn startup_menu_draws_title_and_items() {
+        let mut menu = Menu::startup();
+        menu.layout(Rect::new(0, 0, 320, 220));
+
+        let mut bitmap = Bitmap::new(320, 220).unwrap();
+        menu.draw(&mut bitmap);
+
+        let drawn = bitmap.pixels().iter().filter(|pixel| **pixel != 0).count();
+        assert!(drawn > 0);
+        let first = menu.item_rect(0).unwrap();
+        assert!(first.width > 0 && first.height > 0);
     }
 }

@@ -36,7 +36,10 @@ use osp_render::device::Gpu;
 use osp_render::effects::{EffectInstance, block_axes};
 use osp_render::models::{PlayerModel, WeaponKind};
 use osp_render::renderer::{Region, Renderer};
-use osp_ui::{BitmapFont, ChatKind, ChatLog, Console, ConsoleKey, Hud, Preferences, Rect};
+use osp_ui::{
+    BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, Hud, Menu, MenuAction, MenuKey,
+    Panel, Preferences, Rect, View,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FIXED_DT: f32 = 1.0 / 60.0;
@@ -78,8 +81,9 @@ fn print_help(program: &str) {
     println!("  --audio-test            Play one synthesized sound and exit");
     println!();
     println!("Wayland only. WASD move, Space jump, Ctrl crouch, Shift sprint,");
-    println!("V sneak, 1-4 tools, R reload, mouse look/fire, Esc quit.");
+    println!("V sneak, 1-4 tools, R reload, mouse look/fire, Esc menu.");
     println!("T global chat, Y team chat, ` console, F1 preferences.");
+    println!("Menu: Up/Down select, Enter activate; mouse hover/click works.");
 }
 
 struct Options {
@@ -387,6 +391,12 @@ struct Graphics {
     console: Console,
     chat: ChatLog,
     preferences: Preferences,
+    /// Top-level screen: the startup/main menu or the live local match.
+    screen: AppScreen,
+    /// Startup/main menu model, valid while `screen` is [`AppScreen::Menu`].
+    menu: Menu,
+    /// Dark panel painted behind the menu rows.
+    menu_panel: Panel,
     /// Which overlay currently owns keyboard input.
     ui_mode: UiMode,
     /// Monotonic UI clock in seconds, used for chat fading and timestamps.
@@ -405,6 +415,15 @@ enum UiMode {
     ChatTeam,
     Console,
     Preferences,
+}
+
+/// Top-level application screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppScreen {
+    /// Startup/main menu drawn over the 3D scene; gameplay is paused.
+    Menu,
+    /// The local match with its HUD and overlays.
+    Playing,
 }
 
 impl UiMode {
@@ -453,6 +472,10 @@ impl Graphics {
             console: Console::new(),
             chat: ChatLog::new(),
             preferences: Preferences::default(),
+            screen: AppScreen::Menu,
+            menu: Menu::startup(),
+            menu_panel: Panel::new(Color::rgba(6, 10, 16, 215))
+                .with_border(Color::rgba(140, 155, 170, 230), 1),
             ui_mode: UiMode::Game,
             ui_elapsed: 0.0,
             hud_bitmap: None,
@@ -462,7 +485,8 @@ impl Graphics {
         };
         graphics.push_startup_help();
         graphics.sync_camera();
-        graphics.grab_cursor();
+        // The startup menu owns the pointer until the player picks Play.
+        graphics.release_cursor();
         Ok(graphics)
     }
 
@@ -516,6 +540,7 @@ impl Graphics {
                     self.console.font = font;
                     self.chat.font = font;
                     self.preferences.font = font;
+                    self.menu.set_font(font);
                     self.hud_bitmap = Some(bitmap);
                 }
                 Err(err) => {
@@ -572,6 +597,18 @@ impl Graphics {
 
         // Lay the overlays out before taking the bitmap, so each model can be
         // borrowed separately from the pixel buffer.
+        if self.screen == AppScreen::Menu {
+            let panel_width = (width - 80).clamp(340, 560);
+            let panel_height = (height - 100).clamp(240, 380);
+            let rect = Rect::new(
+                (width - panel_width) / 2,
+                (height - panel_height) / 2,
+                panel_width,
+                panel_height,
+            );
+            self.menu.layout(rect);
+            self.menu_panel.layout(rect);
+        }
         if !self.chat.is_empty() || self.chat.is_input_open() {
             let line = self.chat.font.line_height() as i32;
             let glyph = self.chat.font.glyph_height() as i32;
@@ -608,6 +645,18 @@ impl Graphics {
         let Some(bitmap) = self.hud_bitmap.as_mut() else {
             return;
         };
+
+        // The startup screen is a menu over the frozen 3D scene: no HUD.
+        // Preferences replaces the menu panel while it is open.
+        if self.screen == AppScreen::Menu {
+            if self.ui_mode == UiMode::Preferences {
+                self.preferences.draw(bitmap);
+            } else {
+                self.menu_panel.draw(bitmap);
+                self.menu.draw(bitmap);
+            }
+            return;
+        }
 
         // Health, ammo, blocks, grenades, alive status and the crosshair.
         self.hud.draw(bitmap);
@@ -653,11 +702,44 @@ impl Graphics {
         }
         let was_active = self.ui_mode.is_active();
         self.ui_mode = mode;
-        if mode.is_active() && !was_active {
-            self.release_cursor();
-        } else if !mode.is_active() && was_active {
-            self.grab_cursor();
+        // The menu owns a visible pointer; only the live match grabs it.
+        if self.screen == AppScreen::Playing {
+            if mode.is_active() && !was_active {
+                self.release_cursor();
+            } else if !mode.is_active() && was_active {
+                self.grab_cursor();
+            }
         }
+    }
+
+    /// Enters the local match from the menu and captures the pointer.
+    fn start_game(&mut self) {
+        self.screen = AppScreen::Playing;
+        self.ui_mode = UiMode::Game;
+        self.chat.cancel_input();
+        self.console.clear_input();
+        self.step_accumulator = 0.0;
+        self.grab_cursor();
+    }
+
+    /// Leaves the match for the startup menu and frees the pointer.
+    fn show_menu(&mut self) {
+        self.screen = AppScreen::Menu;
+        self.ui_mode = UiMode::Game;
+        self.chat.cancel_input();
+        self.console.clear_input();
+        self.menu.select(0);
+        self.release_cursor();
+    }
+
+    /// Maps a window-space pointer position to the HUD bitmap, which the
+    /// overlay pass stretches to the viewport.
+    fn pointer_to_hud(&self, x: f64, y: f64) -> (i32, i32) {
+        let (window_width, window_height) = self.gpu.size();
+        let (hud_width, hud_height) = self.hud_size();
+        let scale_x = hud_width as f64 / window_width.max(1) as f64;
+        let scale_y = hud_height as f64 / window_height.max(1) as f64;
+        ((x * scale_x) as i32, (y * scale_y) as i32)
     }
 
     fn release_cursor(&mut self) {
@@ -1323,6 +1405,8 @@ struct App {
     mouse_primary: bool,
     mouse_secondary: bool,
     camera: Camera,
+    /// Last pointer position in window (physical) coordinates.
+    pointer: (f64, f64),
 }
 
 impl App {
@@ -1333,6 +1417,7 @@ impl App {
             mouse_primary: false,
             mouse_secondary: false,
             camera,
+            pointer: (-1.0, -1.0),
         }
     }
 
@@ -1374,9 +1459,27 @@ impl App {
         self.graphics = Some(graphics);
         eprintln!(
             "controls: WASD move, Space jump, Ctrl crouch, Shift sprint, V sneak, \
-             1-4 tools, R reload, mouse fire, T/Y chat, ` console, F1 preferences, Esc quit"
+             1-4 tools, R reload, mouse fire, T/Y chat, ` console, F1 preferences, Esc menu"
         );
         Ok(())
+    }
+
+    /// Applies a menu choice. `Play` enters the match, `Preferences` opens the
+    /// settings panel and `Quit` closes the window.
+    fn activate_menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
+        match action {
+            MenuAction::Play | MenuAction::JoinServer => {
+                if let Some(graphics) = self.graphics.as_mut() {
+                    graphics.start_game();
+                }
+            }
+            MenuAction::Preferences => {
+                if let Some(graphics) = self.graphics.as_mut() {
+                    graphics.set_ui_mode(UiMode::Preferences);
+                }
+            }
+            MenuAction::Quit => event_loop.exit(),
+        }
     }
 
     fn select_tool(&mut self, tool: ToolType) {
@@ -1422,10 +1525,12 @@ impl ApplicationHandler for App {
                     return;
                 }
 
-                let mode = self
+                let (screen, mode) = self
                     .graphics
                     .as_ref()
-                    .map_or(UiMode::Game, |graphics| graphics.ui_mode);
+                    .map_or((AppScreen::Playing, UiMode::Game), |graphics| {
+                        (graphics.screen, graphics.ui_mode)
+                    });
                 if mode.is_active() {
                     if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
                         if let Some(graphics) = self.graphics.as_mut() {
@@ -1447,7 +1552,15 @@ impl ApplicationHandler for App {
                 }
 
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                    event_loop.exit();
+                    if screen == AppScreen::Playing {
+                        if let Some(graphics) = self.graphics.as_mut() {
+                            graphics.show_menu();
+                        }
+                        self.keys.clear();
+                        self.mouse_primary = false;
+                        self.mouse_secondary = false;
+                        self.pointer = (-1.0, -1.0);
+                    }
                     return;
                 }
                 if matches!(event.logical_key, Key::Named(NamedKey::F1)) {
@@ -1456,6 +1569,25 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+
+                if screen == AppScreen::Menu {
+                    let key = match event.logical_key {
+                        Key::Named(NamedKey::ArrowUp) => Some(MenuKey::Up),
+                        Key::Named(NamedKey::ArrowDown) => Some(MenuKey::Down),
+                        Key::Named(NamedKey::Enter) => Some(MenuKey::Enter),
+                        _ => None,
+                    };
+                    let action = key.and_then(|key| {
+                        self.graphics
+                            .as_mut()
+                            .and_then(|graphics| graphics.menu.on_key(key))
+                    });
+                    if let Some(action) = action {
+                        self.activate_menu_action(action, event_loop);
+                    }
+                    return;
+                }
+
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let overlay = match code {
                         KeyCode::KeyT => Some(UiMode::ChatGlobal),
@@ -1491,15 +1623,43 @@ impl ApplicationHandler for App {
                     graphics.handle_ime_commit(&text);
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = (position.x, position.y);
+                let menu_hover = self.graphics.as_ref().is_some_and(|graphics| {
+                    graphics.screen == AppScreen::Menu && !graphics.ui_mode.is_active()
+                });
+                if menu_hover {
+                    let pointer = self.pointer;
+                    if let Some(graphics) = self.graphics.as_mut() {
+                        let (x, y) = graphics.pointer_to_hud(pointer.0, pointer.1);
+                        graphics.menu.on_mouse_move(x, y);
+                    }
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                let (screen, ui_active) = self
+                    .graphics
+                    .as_ref()
+                    .map_or((AppScreen::Playing, false), |graphics| {
+                        (graphics.screen, graphics.ui_mode.is_active())
+                    });
+                if screen == AppScreen::Menu {
+                    if pressed && button == MouseButton::Left && !ui_active {
+                        let pointer = self.pointer;
+                        let action = self.graphics.as_mut().and_then(|graphics| {
+                            let (x, y) = graphics.pointer_to_hud(pointer.0, pointer.1);
+                            graphics.menu.on_click(x, y)
+                        });
+                        if let Some(action) = action {
+                            self.activate_menu_action(action, event_loop);
+                        }
+                    }
+                    return;
+                }
                 match button {
                     MouseButton::Left => {
                         self.mouse_primary = pressed;
-                        let ui_active = self
-                            .graphics
-                            .as_ref()
-                            .is_some_and(|graphics| graphics.ui_mode.is_active());
                         if pressed && !ui_active {
                             if let Some(graphics) = self.graphics.as_mut() {
                                 if !graphics.cursor_grabbed {
@@ -1514,11 +1674,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
-                let ui_active = self
+                let (screen, ui_active) = self
                     .graphics
                     .as_ref()
-                    .is_some_and(|graphics| graphics.ui_mode.is_active());
+                    .map_or((AppScreen::Playing, false), |graphics| {
+                        (graphics.screen, graphics.ui_mode.is_active())
+                    });
                 let suppressed = HashSet::new();
+                let ui_active = ui_active || screen == AppScreen::Menu;
                 let keys = if ui_active { &suppressed } else { &self.keys };
                 let primary = self.mouse_primary && !ui_active;
                 let secondary = self.mouse_secondary && !ui_active;
@@ -1528,11 +1691,21 @@ impl ApplicationHandler for App {
                         .as_secs_f32()
                         .min(0.1);
                     graphics.last_frame = now;
-                    graphics.update_world(keys, primary, secondary, dt);
+                    if screen == AppScreen::Playing {
+                        graphics.update_world(keys, primary, secondary, dt);
+                    }
                     graphics.refresh_hud(dt);
                     let players = graphics.collect_player_models();
-                    let viewmodel = graphics.local_viewmodel();
-                    let effects = graphics.collect_effects();
+                    let viewmodel = if screen == AppScreen::Playing {
+                        graphics.local_viewmodel()
+                    } else {
+                        None
+                    };
+                    let effects = if screen == AppScreen::Playing {
+                        graphics.collect_effects()
+                    } else {
+                        Vec::new()
+                    };
                     let hud_bitmap = graphics.hud_bitmap.as_ref();
                     if let Err(err) = graphics.renderer.draw_with_players(
                         &mut graphics.gpu,
@@ -1559,7 +1732,10 @@ impl ApplicationHandler for App {
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
             if let Some(graphics) = self.graphics.as_mut() {
-                if graphics.ui_mode == UiMode::Game && graphics.cursor_grabbed {
+                if graphics.screen == AppScreen::Playing
+                    && graphics.ui_mode == UiMode::Game
+                    && graphics.cursor_grabbed
+                {
                     // Mouse X turns right; mouse Y turns down (winit Y is down).
                     graphics.turn_local_player(delta.0 as f32 * 0.0025, -(delta.1 as f32) * 0.0025);
                 }
