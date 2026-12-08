@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST = ROOT / "rust"
+RUST = ROOT / "src"
 
 
 def find_cargo() -> str:
@@ -53,6 +53,9 @@ def main(argv: list[str]) -> int:
 
     cargo = find_cargo()
     os.environ["CARGO_BUILD_JOBS"] = str(args.jobs)
+    os.environ.setdefault("CARGO_INCREMENTAL", "0")
+    os.environ.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
+    os.environ.setdefault("CARGO_PROFILE_RELEASE_DEBUG", "0")
     manifest = str(RUST / "Cargo.toml")
 
     if args.fix:

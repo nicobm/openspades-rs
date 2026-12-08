@@ -1,5 +1,5 @@
 # Rust / Cargo
-/rust/target/
+/src/target/
 
 # Flatpak build artifacts
 /.flatpak-src/
@@ -7,7 +7,7 @@
 /build-dir/
 /.flatpak-builder/
 
-# Local reference checkout (see rust/REFERENCE.md)
+# Local reference checkout (see src/REFERENCE.md)
 /reference/
 
 # Python tooling caches

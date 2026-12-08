@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST = ROOT / "rust"
+RUST = ROOT / "src"
 
 
 def main(argv: list[str]) -> int:

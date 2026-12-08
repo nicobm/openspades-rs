@@ -84,14 +84,14 @@ cheap.
 Decision:
 
 ```
-rust/crates/core    osp-core    math, strings, voxel, bitmap, streams, fs, settings
-rust/crates/codec   osp-codec   image/audio/model container formats
-rust/crates/net     osp-net     ENet-compatible transport + AoS protocol
-rust/crates/render  osp-render  GL device and renderer
-rust/crates/client  osp-client  world, player, weapons, game modes
-rust/crates/audio   osp-audio   device and playback
-rust/crates/ui      osp-ui      views, menus, HUD (replaces .as)
-rust/crates/app     openspades  entry point, window, game loop
+src/crates/core    osp-core    math, strings, voxel, bitmap, streams, fs, settings
+src/crates/codec   osp-codec   image/audio/model container formats
+src/crates/net     osp-net     ENet-compatible transport + AoS protocol
+src/crates/render  osp-render  GL device and renderer
+src/crates/client  osp-client  world, player, weapons, game modes
+src/crates/audio   osp-audio   device and playback
+src/crates/ui      osp-ui      views, menus, HUD (replaces .as)
+src/crates/app     openspades  entry point, window, game loop
 ```
 
 Consequences: The original's directory structure maps onto crates, so a unit
@@ -104,7 +104,7 @@ Status: accepted (2026-12-08)
 
 Context: A whole-app port must stay runnable while units move.
 
-Decision: `rust/crates/app` is the front door and owns `main`. It starts with
+Decision: `src/crates/app` is the front door and owns `main`. It starts with
 argument handling (`--help`, `--version`) and grows subsystem by subsystem.
 The C++ original is kept as an external reference checkout, not in this
 repository (see `REFERENCE.md`).

@@ -29,9 +29,10 @@ modules:
         CARGO_HOME: /run/build/openspades/.cargo-home
         CARGO_BUILD_JOBS: '1'
         CARGO_PROFILE_RELEASE_DEBUG: '0'
+        CARGO_INCREMENTAL: '0'
     build-commands:
-      - cargo build --release --locked --manifest-path rust/Cargo.toml
-      - install -Dm755 rust/target/release/openspades /app/bin/openspades
+      - cargo build --release --locked --manifest-path src/Cargo.toml
+      - install -Dm755 src/target/release/openspades /app/bin/openspades
       - install -Dm644 openspades.desktop /app/share/applications/io.github.nicobm.OpenSpadesRs.desktop
       - install -Dm644 openspades.svg /app/share/icons/hicolor/scalable/apps/io.github.nicobm.OpenSpadesRs.svg
       - install -Dm644 io.github.nicobm.OpenSpadesRs.appdata.xml /app/share/metainfo/io.github.nicobm.OpenSpadesRs.appdata.xml

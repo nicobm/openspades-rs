@@ -638,7 +638,7 @@ def ensure_flathub_remote() -> None:
 def prepare_source() -> None:
     """Stage the Rust workspace and the runtime resources for flatpak-builder.
 
-    `type: dir` copies everything, so `rust/target` (which can be gigabytes)
+    `type: dir` copies everything, so `src/target` (which can be gigabytes)
     must not be part of the source. The staged tree is also what the manifest
     points at, which keeps the manifest independent of the build cache.
     """
@@ -654,9 +654,7 @@ def prepare_source() -> None:
                 skipped.add(name)
         return skipped
 
-    shutil.copytree(root / "rust", stage / "rust", ignore=ignore)
-    if (root / ".cargo").is_dir():
-        shutil.copytree(root / ".cargo", stage / ".cargo")
+    shutil.copytree(root / "src", stage / "src", ignore=ignore)
     for name in (
         "openspades.desktop",
         "openspades.svg",
@@ -674,7 +672,7 @@ def prepare_source() -> None:
             "cargo",
             "generate-lockfile",
             "--manifest-path",
-            str(stage / "rust" / "Cargo.toml"),
+            str(stage / "src" / "Cargo.toml"),
         ]
     )
     say(f"staged sources in {stage}")

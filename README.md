@@ -46,8 +46,8 @@ servers. The game features fully destructible terrain, several game modes
 
 This repository is an **independent Rust port** of OpenSpades. It does not
 contain the original C++ tree: the upstream code is used only as an external
-behavioral reference (see [`rust/REFERENCE.md`](rust/REFERENCE.md)). The game
-that ships from this repository is built entirely from `rust/`.
+behavioral reference (see [`src/REFERENCE.md`](src/REFERENCE.md)). The game
+that ships from this repository is built entirely from `src/`.
 
 ## 2. The Rust port
 
@@ -67,14 +67,14 @@ The goal is a **100% Rust game**:
   `agent_tools/*.py` (native development). The game itself is 100% Rust.
 
 The migration is tracked wave by wave in
-[`rust/MAP.md`](rust/MAP.md); architecture decisions are in
-[`rust/DECISIONS.md`](rust/DECISIONS.md), and the behavior rules are in
-[`rust/RULES.md`](rust/RULES.md).
+[`src/MAP.md`](src/MAP.md); architecture decisions are in
+[`src/DECISIONS.md`](src/DECISIONS.md), and the behavior rules are in
+[`src/RULES.md`](src/RULES.md).
 
 > **Status:** the foundation, the destructible map, the client simulation
 > (`World`/`Player`/`Weapon`), the wgpu renderer, procedural audio and a local
 > first-person loop are implemented and tested. Networking, the Rust UI and
-> the advanced render passes are next. See `rust/MAP.md` for the exact state.
+> the advanced render passes are next. See `src/MAP.md` for the exact state.
 
 ## 3. Features
 
@@ -185,7 +185,7 @@ user's home directory**. Only Flatpak's private per-app storage
 it is managed by Flatpak itself and is not listed as a filesystem permission.
 
 The Flatpak builds the Rust workspace with Cargo from the SDK's Rust
-extension. The build is reproducible from `rust/Cargo.lock`.
+extension. The build is reproducible from `src/Cargo.lock`.
 
 ## 6. Build from source (Cargo, development)
 
@@ -193,7 +193,7 @@ For development, prefer the scripts in [`agent_tools/`](agent_tools) (see the
 next section). The raw equivalent is:
 
 ```bash
-cd rust
+cd src
 cargo build --release
 cargo test
 ./target/release/openspades --version
@@ -204,7 +204,7 @@ build only builds the binary and does not install resources.
 
 The C++ original is **not** part of this repository. If you need it as a
 reference, clone it separately as described in
-[`rust/REFERENCE.md`](rust/REFERENCE.md).
+[`src/REFERENCE.md`](src/REFERENCE.md).
 
 ## 7. Native development (`agent_tools`)
 
@@ -222,8 +222,8 @@ These scripts are Python (developer tooling), require Rust 1.88+, a Wayland
 session and a working Vulkan driver (OpenGL fallback is automatic), and are
 documented in [`agent_tools/README.md`](agent_tools/README.md).
 
-The workspace defaults to **one rustc job and no debuginfo** (`.cargo/config.toml`)
-so it builds on small VMs. Override with `--jobs N` when you have more RAM.
+The helper scripts build with **one rustc job and no debuginfo** so the workspace
+builds on small VMs. Override with `--jobs N` when you have more RAM.
 
 ### Headless render (no window)
 
@@ -231,7 +231,7 @@ For CI and low-resource machines, render one frame offscreen and save a PNG:
 
 ```bash
 ./agent_tools/build_native.py --no-tests
-./rust/target/release/openspades --headless --width 640 --height 360 \
+./src/target/release/openspades --headless --width 640 --height 360 \
   --region 192 --output /tmp/openspades.png
 ```
 
@@ -249,7 +249,7 @@ region to keep memory and CPU low.
 ├── io.github.nicobm.OpenSpadesRs.appdata.xml
 ├── agent_tools/                 # native dev scripts (Python, tooling)
 ├── NOTICE                       # attribution and license summary
-└── rust/
+└── src/
     ├── Cargo.toml               # workspace
     ├── Cargo.lock
     ├── MAP.md                   # port plan and status
@@ -325,14 +325,14 @@ More notes: [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
 
 ## 12. Contributing
 
-- Port rules: [`rust/RULES.md`](rust/RULES.md).
-- Plan and claims: [`rust/MAP.md`](rust/MAP.md).
+- Port rules: [`src/RULES.md`](src/RULES.md).
+- Plan and claims: [`src/MAP.md`](src/MAP.md).
 - Before porting a unit, read its ADRs in
-  [`rust/DECISIONS.md`](rust/DECISIONS.md) and the term list in
-  [`rust/GLOSSARY.md`](rust/GLOSSARY.md).
+  [`src/DECISIONS.md`](src/DECISIONS.md) and the term list in
+  [`src/GLOSSARY.md`](src/GLOSSARY.md).
 - Every unit must build with `cargo build` and pass `cargo test`.
 - No new C/C++/assembly code, and no `*-sys` crate that compiles C/C++.
-- Reference checkout for porting: [`rust/REFERENCE.md`](rust/REFERENCE.md).
+- Reference checkout for porting: [`src/REFERENCE.md`](src/REFERENCE.md).
 
 ## 13. License
 
@@ -352,4 +352,4 @@ in code. Any future assets must be free-culture and GPL-compatible.
 - Official website: <https://openspades.yvt.jp>
 - Upstream repository: <https://github.com/yvt/openspades>
 - Community: <https://buildandshoot.com>
-- Rust port map: [`rust/MAP.md`](rust/MAP.md)
+- Rust port map: [`src/MAP.md`](src/MAP.md)

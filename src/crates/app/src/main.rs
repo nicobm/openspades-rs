@@ -3,7 +3,7 @@
 //! The original entry point lives in `Sources/Gui/Main.cpp`. This binary owns
 //! the process, runs the Wayland + Vulkan render loop and drives the local
 //! `World`/`Player` simulation. Subsystems are moved over wave by wave and
-//! recorded in `rust/MAP.md`.
+//! recorded in `src/MAP.md`.
 //!
 //! `--headless` renders one frame offscreen (no window) and writes a PNG, which
 //! is what CI and low-resource development machines use.

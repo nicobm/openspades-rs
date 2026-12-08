@@ -9,8 +9,8 @@ Usage:
 
     ./agent_tools/build_native.py [--debug] [--run] [--clean]
 
-It uses the Rust workspace in `rust/` and the `cargo` on PATH (or in
-~/.cargo/bin). The result is `rust/target/release/openspades` (or `debug`).
+It uses the Rust workspace in `src/` and the `cargo` on PATH (or in
+~/.cargo/bin). The result is `src/target/release/openspades` (or `debug`).
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST = ROOT / "rust"
+RUST = ROOT / "src"
 
 
 def find_cargo() -> str:
@@ -57,6 +57,9 @@ def main(argv: list[str]) -> int:
 
     cargo = find_cargo()
     os.environ["CARGO_BUILD_JOBS"] = str(args.jobs)
+    os.environ.setdefault("CARGO_INCREMENTAL", "0")
+    os.environ.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
+    os.environ.setdefault("CARGO_PROFILE_RELEASE_DEBUG", "0")
     profile = "debug" if args.debug else "release"
     cargo_args = ["build", "--jobs", str(args.jobs), "--manifest-path", str(RUST / "Cargo.toml")]
     if not args.debug:

@@ -33,5 +33,5 @@ Examples:
 
 Requirements: Rust (1.88+), a Wayland session, and a working Vulkan driver
 (OpenGL fallback is automatic). `build_native.py` looks for `cargo` on `PATH`
-and in `~/.cargo/bin`. The default is `--jobs 1` and no debuginfo, so it builds
-on low-RAM VMs; pass `--jobs N` if you have more memory.
+and in `~/.cargo/bin`. The default is `--jobs 1`, no debuginfo and no incremental compilation, so it
+builds on low-RAM VMs; pass `--jobs N` if you have more memory.
