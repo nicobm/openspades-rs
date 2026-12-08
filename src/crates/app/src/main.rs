@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, Ime, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -35,7 +35,7 @@ use osp_render::device::Gpu;
 use osp_render::effects::{EffectInstance, block_axes};
 use osp_render::models::{PlayerModel, WeaponKind};
 use osp_render::renderer::{Region, Renderer};
-use osp_ui::{BitmapFont, Hud};
+use osp_ui::{BitmapFont, ChatKind, ChatLog, Console, ConsoleKey, Hud, Preferences, Rect};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FIXED_DT: f32 = 1.0 / 60.0;
@@ -71,6 +71,7 @@ fn print_help(program: &str) {
     println!();
     println!("Wayland only. WASD move, Space jump, Ctrl crouch, Shift sprint,");
     println!("V sneak, 1-4 tools, R reload, mouse look/fire, Esc quit.");
+    println!("T global chat, Y team chat, ` console, F1 preferences.");
 }
 
 struct Options {
@@ -361,10 +362,39 @@ struct Graphics {
     game: osp_server::LocalMatch,
     camera: Camera,
     hud: Hud,
+    console: Console,
+    chat: ChatLog,
+    preferences: Preferences,
+    /// Which overlay currently owns keyboard input.
+    ui_mode: UiMode,
+    /// Monotonic UI clock in seconds, used for chat fading and timestamps.
+    ui_elapsed: f32,
     hud_bitmap: Option<Bitmap>,
     last_frame: Instant,
     step_accumulator: f32,
     cursor_grabbed: bool,
+}
+
+/// Which UI surface, if any, currently captures keyboard input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UiMode {
+    Game,
+    ChatGlobal,
+    ChatTeam,
+    Console,
+    Preferences,
+}
+
+impl UiMode {
+    /// Whether an overlay is open, in which case game input is suppressed.
+    const fn is_active(self) -> bool {
+        !matches!(self, Self::Game)
+    }
+
+    /// Whether the overlay consumes text and editing keys.
+    const fn is_text_input(self) -> bool {
+        matches!(self, Self::ChatGlobal | Self::ChatTeam | Self::Console)
+    }
 }
 
 impl Graphics {
@@ -398,14 +428,32 @@ impl Graphics {
             game,
             camera: Camera::default(),
             hud: Hud::new(),
+            console: Console::new(),
+            chat: ChatLog::new(),
+            preferences: Preferences::default(),
+            ui_mode: UiMode::Game,
+            ui_elapsed: 0.0,
             hud_bitmap: None,
             last_frame: Instant::now(),
             step_accumulator: 0.0,
             cursor_grabbed: false,
         };
+        graphics.push_startup_help();
         graphics.sync_camera();
         graphics.grab_cursor();
         Ok(graphics)
+    }
+
+    /// Fills the console and chat with a short usage hint (no assets).
+    fn push_startup_help(&mut self) {
+        self.console
+            .push_output("OpenSpades console. Commands are echoed, not executed.");
+        self.console
+            .push_output("Press Enter to submit, ` to close, Up/Down for history.");
+        self.chat.push_system(
+            "T global chat, Y team chat, ` console, F1 preferences.",
+            self.ui_elapsed,
+        );
     }
 
     fn sync_camera(&mut self) {
@@ -441,7 +489,11 @@ impl Graphics {
                 Ok(bitmap) => {
                     // Keep the 5x7 code-defined font readable at 720p and up.
                     let scale = height / MIN_HUD_HEIGHT as usize;
-                    self.hud.font = BitmapFont::with_scale(scale.clamp(1, 3));
+                    let font = BitmapFont::with_scale(scale.clamp(1, 3));
+                    self.hud.font = font;
+                    self.console.font = font;
+                    self.chat.font = font;
+                    self.preferences.font = font;
                     self.hud_bitmap = Some(bitmap);
                 }
                 Err(err) => {
@@ -457,11 +509,18 @@ impl Graphics {
         true
     }
 
-    /// Repaints the local match HUD for the current frame.
-    fn refresh_hud(&mut self) {
+    /// Repaints the local match HUD and any open UI overlay for the current
+    /// frame. `dt` advances the UI clock used by chat fading and the console
+    /// caret.
+    fn refresh_hud(&mut self, dt: f32) {
         if !self.prepare_hud_bitmap() {
             return;
         }
+
+        let dt = dt.clamp(0.0, 0.1);
+        self.ui_elapsed += dt;
+        self.console.tick(dt);
+        self.chat.prune(self.ui_elapsed);
 
         self.hud.health = self.game.local_health().unwrap_or(0).max(0);
         self.hud.max_health = self.hud.max_health.max(1);
@@ -480,6 +539,50 @@ impl Graphics {
         let tool = self.game.local_tool();
         let font = self.hud.font;
         let accent = self.hud.accent;
+
+        let Some((width, height)) = self
+            .hud_bitmap
+            .as_ref()
+            .map(|bitmap| (bitmap.width() as i32, bitmap.height() as i32))
+        else {
+            return;
+        };
+
+        // Lay the overlays out before taking the bitmap, so each model can be
+        // borrowed separately from the pixel buffer.
+        if !self.chat.is_empty() || self.chat.is_input_open() {
+            let line = self.chat.font.line_height() as i32;
+            let glyph = self.chat.font.glyph_height() as i32;
+            let rows = self.chat.max_visible_lines.max(1) as i32
+                + if self.chat.is_input_open() { 1 } else { 0 };
+            let panel_height = line * rows + 16;
+            let bottom = height - HUD_MARGIN - glyph - 14;
+            let top = (bottom - panel_height).max(HUD_MARGIN);
+            let panel_width = (width - HUD_MARGIN * 2).clamp(1, 420);
+            self.chat
+                .layout(Rect::new(HUD_MARGIN, top, panel_width, panel_height));
+        }
+        match self.ui_mode {
+            UiMode::Console => {
+                let panel_width = (width - HUD_MARGIN * 2).max(1);
+                let panel_height = ((height * 45) / 100).max(140).min(height - HUD_MARGIN * 2);
+                self.console
+                    .layout(Rect::new(HUD_MARGIN, HUD_MARGIN, panel_width, panel_height));
+            }
+            UiMode::Preferences => {
+                let panel_width = (width - 80).clamp(340, 720);
+                let panel_height = (height - 80).clamp(240, 400);
+                self.preferences.layout(Rect::new(
+                    (width - panel_width) / 2,
+                    (height - panel_height) / 2,
+                    panel_width,
+                    panel_height,
+                ));
+            }
+            _ => {}
+        }
+
+        let now = self.ui_elapsed;
         let Some(bitmap) = self.hud_bitmap.as_mut() else {
             return;
         };
@@ -492,6 +595,168 @@ impl Graphics {
         if let Some(tool) = tool {
             let label = format!("TOOL {}", tool_name(tool));
             font.draw_text(bitmap, HUD_MARGIN, HUD_MARGIN, &label, accent);
+        }
+
+        // Chat log sits above the bottom-left HUD block.
+        if !self.chat.is_empty() || self.chat.is_input_open() {
+            self.chat.draw(bitmap, now);
+        }
+        if self.ui_mode == UiMode::Console {
+            self.console.draw(bitmap);
+        }
+        if self.ui_mode == UiMode::Preferences {
+            self.preferences.draw(bitmap);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // UI input
+    // ------------------------------------------------------------------
+
+    /// Opens an overlay, or returns to the game. Releasing/grabbing the cursor
+    /// keeps mouse look from fighting the text input.
+    fn set_ui_mode(&mut self, mode: UiMode) {
+        // Close editors that are not the target of this mode.
+        if mode != UiMode::ChatGlobal && mode != UiMode::ChatTeam {
+            self.chat.cancel_input();
+        }
+        if mode != UiMode::Console {
+            self.console.clear_input();
+        }
+        match mode {
+            UiMode::ChatGlobal => self.chat.open_input(ChatKind::Global),
+            UiMode::ChatTeam => self.chat.open_input(ChatKind::Team),
+            UiMode::Console => self.console.clear_input(),
+            UiMode::Preferences | UiMode::Game => {}
+        }
+        let was_active = self.ui_mode.is_active();
+        self.ui_mode = mode;
+        if mode.is_active() && !was_active {
+            self.release_cursor();
+        } else if !mode.is_active() && was_active {
+            self.grab_cursor();
+        }
+    }
+
+    fn release_cursor(&mut self) {
+        let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        self.window.set_cursor_visible(true);
+        self.cursor_grabbed = false;
+    }
+
+    /// Routes a key press to the open overlay. Must only be called while
+    /// [`UiMode::is_active`] is true.
+    fn handle_ui_key(&mut self, event: &KeyEvent) {
+        let key = match &event.logical_key {
+            Key::Named(NamedKey::Backspace) => Some(ConsoleKey::Backspace),
+            Key::Named(NamedKey::Delete) => Some(ConsoleKey::Delete),
+            Key::Named(NamedKey::ArrowLeft) => Some(ConsoleKey::Left),
+            Key::Named(NamedKey::ArrowRight) => Some(ConsoleKey::Right),
+            Key::Named(NamedKey::ArrowUp) => Some(ConsoleKey::Up),
+            Key::Named(NamedKey::ArrowDown) => Some(ConsoleKey::Down),
+            Key::Named(NamedKey::Home) => Some(ConsoleKey::Home),
+            Key::Named(NamedKey::End) => Some(ConsoleKey::End),
+            Key::Named(NamedKey::PageUp) => Some(ConsoleKey::PageUp),
+            Key::Named(NamedKey::PageDown) => Some(ConsoleKey::PageDown),
+            Key::Named(NamedKey::Tab) => Some(ConsoleKey::Tab),
+            Key::Named(NamedKey::Enter) => Some(ConsoleKey::Enter),
+            _ => None,
+        };
+
+        match self.ui_mode {
+            UiMode::Game => {}
+            UiMode::ChatGlobal | UiMode::ChatTeam => {
+                if key == Some(ConsoleKey::Enter) {
+                    if let Some((kind, text)) = self.chat.submit_input() {
+                        self.push_local_chat(kind, text);
+                    }
+                    self.set_ui_mode(UiMode::Game);
+                } else if let Some(key) = key {
+                    self.chat.handle_input_key(key);
+                } else {
+                    self.insert_text(event);
+                }
+            }
+            UiMode::Console => {
+                if let Some(key) = key {
+                    if let Some(command) = self.console.handle_key(key) {
+                        // No interpreter is wired yet: echo the command.
+                        self.console.push_output(format!("> {command}"));
+                    }
+                } else {
+                    self.insert_text(event);
+                }
+            }
+            UiMode::Preferences => match key {
+                Some(ConsoleKey::Up) => {
+                    self.preferences.previous_item();
+                }
+                Some(ConsoleKey::Down) => {
+                    self.preferences.next_item();
+                }
+                Some(ConsoleKey::Left) => {
+                    self.preferences.decrement();
+                }
+                Some(ConsoleKey::Right) => {
+                    self.preferences.increment();
+                }
+                Some(ConsoleKey::Enter) => {
+                    self.preferences.activate();
+                }
+                Some(ConsoleKey::Tab) | Some(ConsoleKey::PageDown) => {
+                    self.preferences.next_tab();
+                }
+                Some(ConsoleKey::PageUp) => {
+                    self.preferences.previous_tab();
+                }
+                _ => {}
+            },
+        }
+    }
+
+    /// Inserts the printable text carried by a key event into the active
+    /// editor. Called for key presses that are not editing/navigation keys.
+    fn insert_text(&mut self, event: &KeyEvent) {
+        let text = match (&event.text, &event.logical_key) {
+            (Some(text), _) => text.as_str(),
+            (None, Key::Character(text)) => text.as_str(),
+            _ => return,
+        };
+        self.insert_chars(text);
+    }
+
+    /// Routes an IME commit string into the active editor.
+    fn handle_ime_commit(&mut self, text: &str) {
+        self.insert_chars(text);
+    }
+
+    /// Inserts every non-control character of `text` into the open editor.
+    fn insert_chars(&mut self, text: &str) {
+        if !self.ui_mode.is_text_input() {
+            return;
+        }
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            match self.ui_mode {
+                UiMode::ChatGlobal | UiMode::ChatTeam => {
+                    self.chat.handle_input_key(ConsoleKey::Char(ch));
+                }
+                UiMode::Console => {
+                    self.console.handle_key(ConsoleKey::Char(ch));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Appends a locally submitted chat line; no server round trip is needed.
+    fn push_local_chat(&mut self, kind: ChatKind, text: String) {
+        let now = self.ui_elapsed;
+        match kind {
+            ChatKind::Team => self.chat.push_team("You", text, now),
+            ChatKind::Global | ChatKind::System => self.chat.push_global("You", text, now),
         }
     }
 
@@ -1070,7 +1335,7 @@ impl App {
         self.graphics = Some(graphics);
         eprintln!(
             "controls: WASD move, Space jump, Ctrl crouch, Shift sprint, V sneak, \
-             1-4 tools, R reload, mouse fire, Esc quit"
+             1-4 tools, R reload, mouse fire, T/Y chat, ` console, F1 preferences, Esc quit"
         );
         Ok(())
     }
@@ -1108,34 +1373,83 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    match event.state {
-                        ElementState::Pressed => {
-                            self.keys.insert(code);
-                        }
-                        ElementState::Released => {
-                            self.keys.remove(&code);
-                        }
+                if event.state == ElementState::Released {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        self.keys.remove(&code);
                     }
+                    return;
                 }
-                if event.state == ElementState::Pressed {
+                if event.state != ElementState::Pressed {
+                    return;
+                }
+
+                let mode = self
+                    .graphics
+                    .as_ref()
+                    .map_or(UiMode::Game, |graphics| graphics.ui_mode);
+                if mode.is_active() {
                     if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                        event_loop.exit();
+                        if let Some(graphics) = self.graphics.as_mut() {
+                            graphics.set_ui_mode(UiMode::Game);
+                        }
+                    } else if matches!(event.logical_key, Key::Named(NamedKey::F1)) {
+                        if let Some(graphics) = self.graphics.as_mut() {
+                            let target = if mode == UiMode::Preferences {
+                                UiMode::Game
+                            } else {
+                                UiMode::Preferences
+                            };
+                            graphics.set_ui_mode(target);
+                        }
+                    } else if let Some(graphics) = self.graphics.as_mut() {
+                        graphics.handle_ui_key(&event);
                     }
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Digit1) => self.select_tool(ToolType::Spade),
-                        PhysicalKey::Code(KeyCode::Digit2) => self.select_tool(ToolType::Block),
-                        PhysicalKey::Code(KeyCode::Digit3) => self.select_tool(ToolType::Weapon),
-                        PhysicalKey::Code(KeyCode::Digit4) => self.select_tool(ToolType::Grenade),
-                        PhysicalKey::Code(KeyCode::KeyR) => {
-                            if let Some(graphics) = self.graphics.as_mut() {
-                                if let Err(err) = graphics.game.reload() {
-                                    eprintln!("reload error: {err}");
-                                }
+                    return;
+                }
+
+                if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                    event_loop.exit();
+                    return;
+                }
+                if matches!(event.logical_key, Key::Named(NamedKey::F1)) {
+                    if let Some(graphics) = self.graphics.as_mut() {
+                        graphics.set_ui_mode(UiMode::Preferences);
+                    }
+                    return;
+                }
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    let overlay = match code {
+                        KeyCode::KeyT => Some(UiMode::ChatGlobal),
+                        KeyCode::KeyY => Some(UiMode::ChatTeam),
+                        KeyCode::Backquote => Some(UiMode::Console),
+                        _ => None,
+                    };
+                    if let Some(mode) = overlay {
+                        if let Some(graphics) = self.graphics.as_mut() {
+                            graphics.set_ui_mode(mode);
+                        }
+                        return;
+                    }
+                    self.keys.insert(code);
+                }
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Digit1) => self.select_tool(ToolType::Spade),
+                    PhysicalKey::Code(KeyCode::Digit2) => self.select_tool(ToolType::Block),
+                    PhysicalKey::Code(KeyCode::Digit3) => self.select_tool(ToolType::Weapon),
+                    PhysicalKey::Code(KeyCode::Digit4) => self.select_tool(ToolType::Grenade),
+                    PhysicalKey::Code(KeyCode::KeyR) => {
+                        if let Some(graphics) = self.graphics.as_mut() {
+                            if let Err(err) = graphics.game.reload() {
+                                eprintln!("reload error: {err}");
                             }
                         }
-                        _ => {}
                     }
+                    _ => {}
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if let Some(graphics) = self.graphics.as_mut() {
+                    graphics.handle_ime_commit(&text);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -1143,7 +1457,11 @@ impl ApplicationHandler for App {
                 match button {
                     MouseButton::Left => {
                         self.mouse_primary = pressed;
-                        if pressed {
+                        let ui_active = self
+                            .graphics
+                            .as_ref()
+                            .is_some_and(|graphics| graphics.ui_mode.is_active());
+                        if pressed && !ui_active {
                             if let Some(graphics) = self.graphics.as_mut() {
                                 if !graphics.cursor_grabbed {
                                     graphics.grab_cursor();
@@ -1157,9 +1475,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
-                let keys = &self.keys;
-                let primary = self.mouse_primary;
-                let secondary = self.mouse_secondary;
+                let ui_active = self
+                    .graphics
+                    .as_ref()
+                    .is_some_and(|graphics| graphics.ui_mode.is_active());
+                let suppressed = HashSet::new();
+                let keys = if ui_active { &suppressed } else { &self.keys };
+                let primary = self.mouse_primary && !ui_active;
+                let secondary = self.mouse_secondary && !ui_active;
                 if let Some(graphics) = self.graphics.as_mut() {
                     let dt = now
                         .duration_since(graphics.last_frame)
@@ -1167,7 +1490,7 @@ impl ApplicationHandler for App {
                         .min(0.1);
                     graphics.last_frame = now;
                     graphics.update_world(keys, primary, secondary, dt);
-                    graphics.refresh_hud();
+                    graphics.refresh_hud(dt);
                     let players = graphics.collect_player_models();
                     let viewmodel = graphics.local_viewmodel();
                     let effects = graphics.collect_effects();
@@ -1197,7 +1520,7 @@ impl ApplicationHandler for App {
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
             if let Some(graphics) = self.graphics.as_mut() {
-                if graphics.cursor_grabbed {
+                if graphics.ui_mode == UiMode::Game && graphics.cursor_grabbed {
                     // Mouse X turns right; mouse Y turns down (winit Y is down).
                     graphics.turn_local_player(delta.0 as f32 * 0.0025, -(delta.1 as f32) * 0.0025);
                 }
