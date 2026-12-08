@@ -12,6 +12,8 @@ finish-args:
   - --socket=pulseaudio
   # GPU access: Vulkan first, wgpu OpenGL fallback.
   - --device=dri
+  # Input devices (/dev/input): keyboard, mouse and game controllers.
+  # Requires Flatpak 1.15.6 or newer; older versions ignore the grant.
   - --device=input
   - --share=network
 
