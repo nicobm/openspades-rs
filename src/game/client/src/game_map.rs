@@ -111,6 +111,80 @@ impl GameMap {
         }
     }
 
+    /// Bounds of the compact test map: a 128x128 playable island centered in
+    /// the 512x512 VOXLAP world, surrounded by a solid wall and open sky.
+    pub const SMALL_MIN: i32 = 192;
+    pub const SMALL_MAX: i32 = 320;
+
+    /// A compact procedural island for testing: the same 512x512 storage as
+    /// the protocol requires, but only a 128x128 arena is playable. Everything
+    /// outside is empty and a wall at the boundary keeps players inside.
+    pub fn procedural_small() -> Self {
+        let mut solid_map = vec![0u64; DEFAULT_WIDTH * DEFAULT_HEIGHT];
+        let mut color_map = vec![0u32; DEFAULT_WIDTH * DEFAULT_HEIGHT * DEFAULT_DEPTH];
+        let min = Self::SMALL_MIN;
+        let max = Self::SMALL_MAX;
+
+        for y in min..max {
+            for x in min..max {
+                let fx = x as f32;
+                let fy = y as f32;
+                let height = (8.0
+                    + 3.0 * (fx * 0.10).sin()
+                    + 2.0 * (fy * 0.13).cos()
+                    + 1.5 * ((fx + fy) * 0.07).sin())
+                .clamp(2.0, 18.0) as i32;
+                let height = height.clamp(0, DEFAULT_DEPTH as i32 - 1);
+                let index = x as usize + y as usize * DEFAULT_WIDTH;
+                solid_map[index] = (1u64 << (height as u32 + 1)) - 1;
+                for z in 0..=height {
+                    let (r, g, b) = if z == height {
+                        if height > 14 {
+                            (0x8a, 0x7a, 0x6a)
+                        } else if height > 8 {
+                            (0x5f, 0x8a, 0x46)
+                        } else {
+                            (0xc2, 0xb2, 0x7a)
+                        }
+                    } else {
+                        (0x6b, 0x4f, 0x32)
+                    };
+                    color_map[(x as usize + y as usize * DEFAULT_WIDTH) * DEFAULT_DEPTH
+                        + z as usize] = 0x6400_0000 | ((b as u32) << 16) | ((g as u32) << 8) | r as u32;
+                }
+            }
+        }
+
+        // A wall on the arena edge, two blocks thick, so nobody walks off the
+        // island while testing.
+        for y in min..max {
+            for x in [min, min + 1, max - 2, max - 1] {
+                Self::raise_wall(&mut solid_map, &mut color_map, x, y);
+            }
+        }
+        for x in min..max {
+            for y in [min, min + 1, max - 2, max - 1] {
+                Self::raise_wall(&mut solid_map, &mut color_map, x, y);
+            }
+        }
+
+        Self {
+            solid_map,
+            color_map,
+            listeners: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn raise_wall(solid_map: &mut [u64], color_map: &mut [u32], x: i32, y: i32) {
+        let index = x as usize + y as usize * DEFAULT_WIDTH;
+        let height = 14i32;
+        solid_map[index] |= (1u64 << (height as u32 + 1)) - 1;
+        for z in 0..=height {
+            color_map[(x as usize + y as usize * DEFAULT_WIDTH) * DEFAULT_DEPTH + z as usize] =
+                0x64_8a7a6a;
+        }
+    }
+
     pub fn width(&self) -> usize {
         DEFAULT_WIDTH
     }
@@ -729,6 +803,33 @@ mod tests {
         fn game_map_changed(&self, _x: i32, _y: i32, _z: i32, _map: &GameMap) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn small_map_is_a_bounded_island() {
+        let map = GameMap::procedural_small();
+        // The arena has ground at the center.
+        assert!(map.is_solid(256, 256, 0));
+        // Outside the 192..320 arena is empty sky.
+        assert!(!map.is_solid(10, 10, 0));
+        assert!(!map.is_solid(400, 400, 0));
+        // The boundary wall keeps players inside.
+        assert!(map.is_solid(GameMap::SMALL_MIN, 256, 5));
+        assert!(map.is_solid(GameMap::SMALL_MAX - 1, 256, 5));
+        // Terrain heights vary inside the arena.
+        let mut heights = std::collections::HashSet::new();
+        for x in (GameMap::SMALL_MIN + 8..GameMap::SMALL_MAX - 8).step_by(8) {
+            for y in (GameMap::SMALL_MIN + 8..GameMap::SMALL_MAX - 8).step_by(8) {
+                let mut h = 0;
+                for z in 0..DEFAULT_DEPTH as i32 {
+                    if map.is_solid(x, y, z) {
+                        h = z;
+                    }
+                }
+                heights.insert(h);
+            }
+        }
+        assert!(heights.len() > 1, "small map must not be flat");
     }
 
     #[test]
