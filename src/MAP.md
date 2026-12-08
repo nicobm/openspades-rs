@@ -75,6 +75,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Server binary | `osp-server` bin | done | `openspades-server --port --bots --mode` |
 | Remote client | `osp-app::session` | done | Connect menu, `--connect`, map download screen |
 | CTF/TC map objects | `osp-render::models` | done | intel flags, checkpoints, owner colors |
+| Block building | `osp-client` + `osp-server` | done | cursor, create/dig/line, stock, 64-color palette |
 | Simple bots | `src/server/bots` | done | wander, jump, fire bursts |
 | Server→client loopback | `src/server/tests` | done | snapshots applied with `WorldSync` |
 
