@@ -7,80 +7,17 @@
 use osp_client::game_mode::CtfGameMode;
 use osp_client::physics::WeaponType;
 use osp_client::{
-    GameMap, GameProperties, Player, PlayerInput, Team, ToolType, WeaponInput, World,
+    GameMap, GameProperties, Player, Team, ToolType, World,
 };
 use osp_core::error::{CoreError, CoreResult};
 use osp_core::math::{IntVector3, Vector3};
 use osp_core::server_address::ProtocolVersion;
 use osp_net::server::{CtfState, ModeState, ServerPacket, StateData, TeamState, WorldUpdateEntry};
 
-const BOT_NAMES: [&str; 8] = [
-    "Bot Alpha",
-    "Bot Bravo",
-    "Bot Charlie",
-    "Bot Delta",
-    "Bot Echo",
-    "Bot Foxtrot",
-    "Bot Golf",
-    "Bot Hotel",
-];
+#[path = "../bots/mod.rs"]
+pub mod bots;
 
-struct Bot {
-    player_id: i32,
-    yaw: f32,
-    move_timer: f32,
-    fire_timer: f32,
-    fire_ticks: u32,
-    input: PlayerInput,
-    weapon_input: WeaponInput,
-}
-
-impl Bot {
-    fn new(player_id: i32, yaw: f32) -> Self {
-        Self {
-            player_id,
-            yaw,
-            move_timer: 0.0,
-            fire_timer: 1.0,
-            fire_ticks: 0,
-            input: PlayerInput::default(),
-            weapon_input: WeaponInput::default(),
-        }
-    }
-
-    fn update(&mut self, dt: f32) {
-        self.move_timer -= dt;
-        self.fire_timer -= dt;
-        if self.fire_ticks > 0 {
-            self.fire_ticks -= 1;
-        }
-
-        if self.move_timer <= 0.0 {
-            self.move_timer = 0.6 + (self.player_id as f32 * 0.13) % 0.7;
-            self.yaw += 0.6 + (self.player_id as f32 * 0.31) % 1.1;
-            self.input = PlayerInput {
-                move_forward: (self.player_id % 3) != 0,
-                move_backward: false,
-                move_left: false,
-                move_right: false,
-                jump: (self.player_id % 5) == 0,
-                crouch: false,
-                sneak: false,
-                sprint: true,
-            };
-        }
-        if self.fire_timer <= 0.0 {
-            self.fire_timer = 0.8 + (self.player_id as f32 * 0.17) % 1.4;
-            self.weapon_input = WeaponInput {
-                primary: true,
-                secondary: false,
-            };
-            self.fire_ticks = 3;
-        } else if self.fire_ticks == 0 {
-            self.weapon_input = WeaponInput::default();
-        }
-    }
-}
+use bots::{Bot, BOT_NAMES};
 
 pub struct LocalServer {
     world: World,
@@ -179,10 +116,10 @@ impl LocalServer {
     pub fn advance(&mut self, dt: f32) -> CoreResult<()> {
         for bot in &mut self.bots {
             bot.update(dt);
-            let index = bot.player_id as usize;
-            let yaw = bot.yaw;
-            let input = bot.input;
-            let weapon_input = bot.weapon_input;
+            let index = bot.player_id() as usize;
+            let yaw = bot.yaw();
+            let input = bot.input();
+            let weapon_input = bot.weapon_input();
             self.world.with_player_mut(index, |player, _world| {
                 player.set_orientation(Vector3::make(yaw.cos(), yaw.sin(), 0.0));
                 let _ = player.set_input(_world, input);
@@ -196,15 +133,15 @@ impl LocalServer {
     pub fn initial_packets(&self) -> Vec<ServerPacket> {
         let mut packets = vec![ServerPacket::StateData(self.state_data())];
         for bot in &self.bots {
-            if let Some(player) = self.world.get_player(bot.player_id as usize) {
+            if let Some(player) = self.world.get_player(bot.player_id() as usize) {
                 packets.push(ServerPacket::CreatePlayer {
-                    player_id: bot.player_id as u8,
+                    player_id: bot.player_id() as u8,
                     weapon: player.weapon_type() as u8,
                     team: player.team_id() as u8,
                     position: player.position(),
                     name: self
                         .world
-                        .player_persistent(bot.player_id as usize)
+                        .player_persistent(bot.player_id() as usize)
                         .map(|p| p.name.clone())
                         .unwrap_or_default(),
                 });
@@ -224,9 +161,9 @@ impl LocalServer {
             .iter()
             .filter_map(|bot| {
                 self.world
-                    .get_player(bot.player_id as usize)
+                    .get_player(bot.player_id() as usize)
                     .map(|player| WorldUpdateEntry {
-                        player_id: bot.player_id as u8,
+                        player_id: bot.player_id() as u8,
                         position: player.position(),
                         front: player.front(),
                     })

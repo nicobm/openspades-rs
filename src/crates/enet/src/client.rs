@@ -1773,7 +1773,8 @@ mod tests {
 
     #[test]
     fn incoming_reliable_is_delivered_in_sequence() {
-        let (mut client, server) = connected_pair();
+        let (mut client, mut server) = connected_pair();
+        client.set_ping_interval(0);
 
         let first = server.send_reliable(0, 1, b"one");
         let third = server.send_reliable(0, 3, b"three");
@@ -1800,6 +1801,23 @@ mod tests {
                 }
             ]
         );
+
+        // Every received reliable command is acknowledged, including the one
+        // that arrived out of order.
+        for acknowledgement in client.poll_transmit(230) {
+            let _ = server.handle(&acknowledgement);
+        }
+        for sequence in [1, 2, 3] {
+            assert!(server.acknowledged.contains(&(0, sequence)));
+        }
+    }
+
+    #[test]
+    fn malformed_datagrams_are_ignored() {
+        let (mut client, _server) = connected_pair();
+        assert!(client.handle_datagram(&[], 300).is_empty());
+        assert!(client.handle_datagram(&[0xFF], 300).is_empty());
+        assert!(client.handle_datagram(&[0x00, 0x00], 300).is_empty());
     }
 
     #[test]

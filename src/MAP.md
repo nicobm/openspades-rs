@@ -70,7 +70,8 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 
 ### Wave 3 — networking
 
-| Local in-process server | `osp-server` | done | authoritative world, bots, snapshots |
+| Local in-process server | `osp-server` | done | authoritative world, snapshots |
+| Simple bots | `src/server/bots` | done | wander, jump, fire bursts |
 
 | Unit | Crate | Status | Notes |
 |---|---|---|---|
