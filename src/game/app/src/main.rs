@@ -641,6 +641,10 @@ struct Graphics {
     last_frame: Instant,
     step_accumulator: f32,
     cursor_grabbed: bool,
+    /// True when the compositor accepted a real pointer lock.
+    cursor_locked: bool,
+    /// Countdown for a second lock attempt after entering play.
+    grab_retry: f32,
     /// Decaying mouse-look sway fed to the viewmodel pose (`0..=1`).
     viewmodel_sway: f32,
     /// Decaying firing recoil impulse fed to the viewmodel pose (`0..=1`).
@@ -757,6 +761,8 @@ impl Graphics {
             last_frame: Instant::now(),
             step_accumulator: 0.0,
             cursor_grabbed: false,
+            cursor_locked: false,
+            grab_retry: 0.0,
             viewmodel_sway: 0.0,
             viewmodel_recoil: 0.0,
             muzzle_flash: None,
@@ -1332,6 +1338,7 @@ impl Graphics {
         self.was_alive = true;
         self.death_seconds = 0.0;
         self.grab_cursor();
+        self.grab_retry = 0.5;
     }
 
     /// Starts (or restarts) the offline match with the selected team/weapon
@@ -1554,6 +1561,7 @@ impl Graphics {
         let _ = self.window.set_cursor_grab(CursorGrabMode::None);
         self.window.set_cursor_visible(true);
         self.cursor_grabbed = false;
+        self.cursor_locked = false;
     }
 
     /// Routes a key press to the open overlay. Must only be called while
@@ -1706,6 +1714,13 @@ impl Graphics {
         mouse_secondary: bool,
         dt: f32,
     ) {
+        if self.grab_retry > 0.0 {
+            self.grab_retry = (self.grab_retry - dt).max(0.0);
+            if self.grab_retry == 0.0 && self.screen == AppScreen::Playing && !self.cursor_locked {
+                self.grab_cursor();
+            }
+        }
+
         let input = PlayerInput {
             move_forward: keys.contains(&KeyCode::KeyW),
             move_backward: keys.contains(&KeyCode::KeyS),
@@ -2280,16 +2295,33 @@ impl Graphics {
     }
 
     fn grab_cursor(&mut self) {
-        // Wayland compositors may refuse Locked; Confined is the fallback.
-        let grabbed = self
-            .window
-            .set_cursor_grab(CursorGrabMode::Locked)
-            .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
-            .is_ok();
-        if grabbed {
-            self.window.set_cursor_visible(false);
+        // Force a fresh request: winit ignores a repeated mode and may have
+        // silently skipped the first one when the pointer was not over the
+        // window yet.
+        let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        match self.window.set_cursor_grab(CursorGrabMode::Locked) {
+            Ok(()) => {
+                self.cursor_locked = true;
+                self.cursor_grabbed = true;
+                self.window.set_cursor_visible(false);
+            }
+            Err(error) => {
+                eprintln!("[input] pointer lock unavailable ({error}); using confined cursor");
+                match self.window.set_cursor_grab(CursorGrabMode::Confined) {
+                    Ok(()) => {
+                        self.cursor_locked = false;
+                        self.cursor_grabbed = true;
+                        self.window.set_cursor_visible(false);
+                    }
+                    Err(error) => {
+                        eprintln!("[input] cursor grab failed: {error}");
+                        self.cursor_locked = false;
+                        self.cursor_grabbed = false;
+                        self.window.set_cursor_visible(true);
+                    }
+                }
+            }
         }
-        self.cursor_grabbed = grabbed;
     }
 }
 
@@ -2550,6 +2582,28 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(graphics) = self.graphics.as_mut() {
                     graphics.gpu.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                if let Some(graphics) = self.graphics.as_mut() {
+                    if focused
+                        && graphics.screen == AppScreen::Playing
+                        && !graphics.ui_mode.is_active()
+                    {
+                        graphics.grab_cursor();
+                    } else if !focused {
+                        graphics.release_cursor();
+                    }
+                }
+            }
+            WindowEvent::CursorEntered { .. } => {
+                if let Some(graphics) = self.graphics.as_mut() {
+                    if graphics.screen == AppScreen::Playing
+                        && !graphics.ui_mode.is_active()
+                        && !graphics.cursor_locked
+                    {
+                        graphics.grab_cursor();
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
