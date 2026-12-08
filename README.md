@@ -72,9 +72,10 @@ The migration is tracked wave by wave in
 [`src/RULES.md`](src/RULES.md).
 
 > **Status:** the foundation, the destructible map, the client simulation
-> (`World`/`Player`/`Weapon`), the wgpu renderer, procedural audio and a local
-> first-person loop are implemented and tested. Networking, the Rust UI and
-> the advanced render passes are next. See `src/MAP.md` for the exact state.
+> (`World`/`Player`/`Weapon`), the wgpu renderer, procedural audio, the Rust UI
+> crate and a local first-person match against bots are implemented and tested.
+> Networking and the advanced render passes are next. See `src/MAP.md` for the
+> exact state; the full workspace currently passes **249 tests**.
 
 ## 3. Features
 
