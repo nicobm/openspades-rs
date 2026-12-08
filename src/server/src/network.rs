@@ -87,7 +87,7 @@ impl NetworkServer {
         mode: GameModeType,
         bot_count: usize,
     ) -> CoreResult<Self> {
-        Self::bind_with_map(addr, GameMap::procedural(), mode, bot_count)
+        Self::bind_with_map(addr, GameMap::procedural_small(), mode, bot_count)
     }
 
     /// Binds a server on an explicit map (tests use `GameMap::new()` for a

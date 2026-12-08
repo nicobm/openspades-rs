@@ -573,8 +573,8 @@ impl LocalServer {
 /// Team base centers on the 512×512 map.
 fn team_base_xy(team: i32) -> (i32, i32) {
     match team {
-        0 => (96, 96),
-        _ => (416, 416),
+        0 => (224, 224),
+        _ => (288, 288),
     }
 }
 
@@ -587,7 +587,7 @@ fn base_position(world: &World, team: i32) -> Vector3 {
 
 /// Neutral TC points, spread over the playable area.
 fn terrain_positions(world: &World) -> Vec<Vector3> {
-    const POINTS: [(i32, i32); 5] = [(256, 256), (256, 128), (256, 384), (128, 256), (384, 256)];
+    const POINTS: [(i32, i32); 5] = [(256, 256), (256, 224), (256, 288), (224, 256), (288, 256)];
     POINTS
         .iter()
         .map(|&(x, y)| standing_position(world, x, y))

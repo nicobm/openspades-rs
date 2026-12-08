@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use osp_client::GameModeType;
+use osp_client::{GameMap, GameModeType};
 use osp_server::NetworkServer;
 
 const DEFAULT_PORT: u16 = 32887;
@@ -23,13 +23,14 @@ struct Options {
     port: u16,
     bots: usize,
     mode: GameModeType,
+    full_map: bool,
 }
 
 fn usage(program: &str) -> String {
     format!(
-        "usage: {program} [--port <u16>] [--bind <ip>] [--bots <n>] [--mode ctf|tc]\n\
+        "usage: {program} [--port <u16>] [--bind <ip>] [--bots <n>] [--mode ctf|tc] [--map small|full]\n\
          \n\
-         defaults: --port {DEFAULT_PORT} --bind 0.0.0.0 --bots {DEFAULT_BOTS} --mode ctf"
+         defaults: --port {DEFAULT_PORT} --bind 0.0.0.0 --bots {DEFAULT_BOTS} --mode ctf --map small"
     )
 }
 
@@ -39,6 +40,7 @@ fn parse_options() -> Result<Options, String> {
         port: DEFAULT_PORT,
         bots: DEFAULT_BOTS,
         mode: GameModeType::Ctf,
+        full_map: false,
     };
     let mut arguments = std::env::args();
     let program = arguments
@@ -80,6 +82,20 @@ fn parse_options() -> Result<Options, String> {
                     other => return Err(format!("invalid mode: {other} (expected ctf or tc)")),
                 };
             }
+            "--map" => {
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| "--map requires a value".to_owned())?;
+                match value.as_str() {
+                    "small" => options.full_map = false,
+                    "full" => options.full_map = true,
+                    other => {
+                        return Err(format!(
+                            "invalid map: {other} (expected small or full)"
+                        ));
+                    }
+                }
+            }
             "--help" | "-h" => {
                 return Err(usage(&program));
             }
@@ -98,14 +114,23 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut server =
-        match NetworkServer::bind((options.bind, options.port), options.mode, options.bots) {
-            Ok(server) => server,
-            Err(error) => {
-                eprintln!("failed to bind {}:{}: {error}", options.bind, options.port);
-                return ExitCode::from(1);
-            }
-        };
+    let map = if options.full_map {
+        GameMap::procedural()
+    } else {
+        GameMap::procedural_small()
+    };
+    let mut server = match NetworkServer::bind_with_map(
+        (options.bind, options.port),
+        map,
+        options.mode,
+        options.bots,
+    ) {
+        Ok(server) => server,
+        Err(error) => {
+            eprintln!("failed to bind {}:{}: {error}", options.bind, options.port);
+            return ExitCode::from(1);
+        }
+    };
 
     let local = match server.local_addr() {
         Ok(address) => address,

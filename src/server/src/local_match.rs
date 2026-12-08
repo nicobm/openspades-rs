@@ -24,7 +24,7 @@ impl LocalMatch {
 
     /// Creates a procedural match with the requested number of bots.
     pub fn new_with_bots(bot_count: usize) -> CoreResult<Self> {
-        Self::new_with_maps(GameMap::procedural(), GameMap::procedural(), bot_count)
+        Self::new_with_maps(GameMap::procedural_small(), GameMap::procedural_small(), bot_count)
     }
 
     /// Creates a procedural match whose human player joins with the chosen
@@ -36,8 +36,8 @@ impl LocalMatch {
         name: &str,
     ) -> CoreResult<Self> {
         Self::new_with_maps_and_options(
-            GameMap::procedural(),
-            GameMap::procedural(),
+            GameMap::procedural_small(),
+            GameMap::procedural_small(),
             bot_count,
             team,
             weapon,
@@ -242,6 +242,18 @@ mod tests {
             .unwrap();
         assert_eq!(player.tool(), osp_client::ToolType::Block);
         game.reload().unwrap();
+    }
+
+    #[test]
+    fn default_match_uses_the_small_map() {
+        let game = LocalMatch::new_with_bots(0).unwrap();
+        let map = game.client_world().map().unwrap();
+        assert!(map.is_solid(256, 256, 0), "the arena floor is missing");
+        assert!(!map.is_solid(10, 10, 0), "the map is not compact");
+        assert!(
+            game.local_player().unwrap().position().z > 0.0,
+            "the player did not spawn above the island"
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ client (or the probe) can connect to `aos://HOST:PORT:0.75`.
     ./agent_tools/server.py                       # release build + 10 bots
     ./agent_tools/server.py --bots 16             # more bots
     ./agent_tools/server.py --port 32890 --mode tc
+    ./agent_tools/server.py --map full            # the full 512x512 world
     ./agent_tools/server.py --debug               # debug build
     ./agent_tools/server.py --no-build            # run the existing binary
     ./agent_tools/server.py -- --help             # extra args to the server
@@ -65,6 +66,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--port", type=int, default=32887, help="UDP port (default 32887)")
     parser.add_argument("--bots", type=int, default=10, help="bots in the match (default 10)")
     parser.add_argument("--mode", choices=("ctf", "tc"), default="ctf", help="game mode")
+    parser.add_argument(
+        "--map",
+        choices=("small", "full"),
+        default="small",
+        help="map size: small 128x128 test island (default) or the full world",
+    )
     args = parser.parse_args(argv)
 
     cargo = find_cargo()
@@ -117,6 +124,8 @@ def main(argv: list[str]) -> int:
         str(args.bots),
         "--mode",
         args.mode,
+        "--map",
+        args.map,
         *extra,
     ]
     return subprocess.run(command, cwd=ROOT, env=env).returncode
