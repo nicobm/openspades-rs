@@ -236,3 +236,24 @@ derived from both OpenSpades and piqueserver.
 
 Consequences: ADR-012 is superseded. OpenSpades-derived parts remain available
 under GPL-3.0-or-later, but the combined distribution is GPL-3.0.
+
+## ADR-015: GPU shaders are WGSL, embedded in the binary
+
+Status: accepted (2026-12-08)
+
+Context: The renderer uses wgpu 31. A GPU needs vertex and fragment programs,
+and wgpu's native input language is WGSL (WebGPU Shading Language), a W3C
+standard. The project requires no C/C++ or assembly in the build and no
+bundled assets.
+
+Decision: Keep the five small procedural shaders (`shader.wgsl`,
+`effects.wgsl`, `overlay.wgsl`, `sky.wgsl`, `water.wgsl`, 242 lines total) as
+WGSL text embedded with `include_str!`. wgpu compiles them with naga, which is
+written in Rust. No shader compiler, C compiler or external toolchain is
+installed or invoked; the shaders are code, not game assets, and are not
+loaded from disk.
+
+Consequences: The build stays `cargo` + `rustc` only and links no C/C++.
+Alternatives were rejected: GLSL ties the renderer to OpenGL, rust-gpu
+(Rust to SPIR-V) is experimental and needs a nightly toolchain, hand-building
+naga IR is impractical, and a software renderer loses GPU performance.

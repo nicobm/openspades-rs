@@ -137,3 +137,31 @@ When the Rust server MVP lands, compare it with piqueserver on the same host:
 
 Targets: a 32-bot/16-client tick under 16.6 ms p95, map generation under
 100 ms, and no per-tick allocations proportional to the player count.
+
+## Pilot port: `_timeparse.py`
+
+`piqueserver/utils/_timeparse.py` was ported through the full rust-anything
+pipeline in an isolated lab (`/tmp/timeparse-lab`, not committed): analyze,
+bridge (`pyo3`, end state `scaffold`), record, port, build, diff, bench, gate.
+
+| Step | Result |
+|---|---|
+| Unit size | 137 lines of Python, 1 export (`timeparse`) |
+| Recording | 366 cases (149 captured from the unit's own test suite) |
+| Coverage | 79 of 79 original lines reached (100%) |
+| `diff` | 366/366 cases match |
+| Held-out check | 22 fresh + 50 perturbed inputs match |
+| `gate` | passed (fmt, clippy, tests, no unsafe, no panics) |
+| `bench` | **1.9x faster** than Python, PyO3 crossing included |
+
+The first recording had 189 generated cases that threw because the parameter
+has no type hint; python.md's rule lets the PyO3 bindings' `TypeError` match
+those error cases. The two Twisted helpers in the same unit (`as_future`,
+`as_deferred`) were kept in Python: they are asyncio/Twisted glue, not logic
+worth porting.
+
+Conclusion: rust-anything is a good fit for the pure-Python server utilities
+and rules. The port itself is not a performance hotspot, but it is faster and
+gives exact behavior, so the parsing logic can be translated into the Rust
+server when duration commands (`mute`, `ban`, votes) are implemented.
+
