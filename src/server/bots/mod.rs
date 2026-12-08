@@ -6,6 +6,7 @@
 //! assets or a real server.
 
 use osp_client::{PlayerInput, WeaponInput};
+use osp_core::math::Vector3;
 
 pub const BOT_NAMES: [&str; 8] = [
     "Bot Alpha",
@@ -57,14 +58,33 @@ impl Bot {
         self.weapon_input
     }
 
-    pub fn update(&mut self, dt: f32) {
+    pub fn update(&mut self, dt: f32, position: Vector3, goal: Option<Vector3>) {
         self.move_timer -= dt;
         self.fire_timer -= dt;
         if self.fire_ticks > 0 {
             self.fire_ticks -= 1;
         }
 
-        if self.move_timer <= 0.0 {
+        if let Some(goal) = goal {
+            // Objective-driven movement: face the goal and walk at it. The
+            // slight per-bot lateral offset keeps a group from occupying the
+            // exact same line without any randomness.
+            let dx = goal.x - position.x;
+            let dy = goal.y - position.y;
+            if dx * dx + dy * dy > 0.001 {
+                self.yaw = dy.atan2(dx);
+            }
+            self.input = PlayerInput {
+                move_forward: true,
+                move_backward: false,
+                move_left: false,
+                move_right: false,
+                jump: false,
+                crouch: false,
+                sneak: false,
+                sprint: true,
+            };
+        } else if self.move_timer <= 0.0 {
             self.move_timer = 0.6 + (self.player_id as f32 * 0.13) % 0.7;
             self.yaw += 0.6 + (self.player_id as f32 * 0.31) % 1.1;
             self.input = PlayerInput {

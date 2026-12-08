@@ -4,35 +4,84 @@
 //! emits the same `ServerPacket` values a real AoS server would send, so the
 //! client path (`WorldSync`) can be exercised end to end.
 
-use osp_client::game_mode::CtfGameMode;
-use osp_client::physics::WeaponType;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use osp_client::game_mode::{CtfGameMode, TcGameMode, TcTerritory};
+use osp_client::physics::{KillType, WeaponType};
 use osp_client::{
-    GameMap, GameProperties, Player, Team, ToolType, World,
+    GameMap, GameModeType, GameProperties, Player, Team, ToolType, World, WorldListener,
 };
 use osp_core::error::{CoreError, CoreResult};
 use osp_core::math::{IntVector3, Vector3};
 use osp_core::server_address::ProtocolVersion;
-use osp_net::server::{CtfState, ModeState, ServerPacket, StateData, TeamState, WorldUpdateEntry};
+use osp_net::server::{
+    CtfState, ModeState, ServerPacket, StateData, TcTerritoryState, TeamState, WorldUpdateEntry,
+};
 
 #[path = "../bots/mod.rs"]
 pub mod bots;
 
-use bots::{Bot, BOT_NAMES};
+use bots::{BOT_NAMES, Bot};
+
+mod rules;
+pub use rules::{DEFAULT_CTF_CAPTURE_LIMIT, DEFAULT_TC_CAPTURE_LIMIT, KillEvent, MatchRules};
 
 mod local_match;
 pub use local_match::LocalMatch;
+
+/// Collects `player_killed_player` events during `World::advance`. The world
+/// listener is owned by the world, so the server keeps a shared handle to the
+/// event buffer.
+#[derive(Clone, Default)]
+struct KillLog(Rc<RefCell<Vec<KillEvent>>>);
+
+impl KillLog {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn drain(&self) -> Vec<KillEvent> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+}
+
+struct KillListener {
+    log: KillLog,
+}
+
+impl WorldListener for KillListener {
+    fn player_killed_player(&mut self, killer_id: i32, victim_id: i32, kill_type: KillType) {
+        self.log.0.borrow_mut().push(KillEvent {
+            victim: victim_id,
+            killer: killer_id,
+            kill_type,
+        });
+    }
+}
 
 pub struct LocalServer {
     world: World,
     bots: Vec<Bot>,
     next_player_id: i32,
-    capture_limit: i32,
     name_counter: usize,
+    rules: MatchRules,
+    kill_log: KillLog,
 }
 
 impl LocalServer {
     /// Creates a CTF match on the given map.
     pub fn new(map: GameMap) -> Self {
+        Self::new_with_mode(map, GameModeType::Ctf)
+    }
+
+    /// Creates a TC match on the given map.
+    pub fn new_tc(map: GameMap) -> Self {
+        Self::new_with_mode(map, GameModeType::Tc)
+    }
+
+    /// Creates a match with the requested game mode.
+    pub fn new_with_mode(map: GameMap, mode: GameModeType) -> Self {
         let mut world = World::new(GameProperties::new(ProtocolVersion::V075));
         world.set_map(Some(map));
         world.set_team(
@@ -51,16 +100,53 @@ impl LocalServer {
         );
         world.set_fog_color(IntVector3::make(128, 160, 190));
 
-        let mut ctf = CtfGameMode::new();
-        ctf.capture_limit = 10;
-        world.set_mode(Some(Box::new(ctf)));
+        let spawns = [base_position(&world, 0), base_position(&world, 1)];
+        let (_, rules) = match mode {
+            GameModeType::Ctf => {
+                let mut ctf = CtfGameMode::new();
+                ctf.capture_limit = DEFAULT_CTF_CAPTURE_LIMIT;
+                for (index, spawn) in spawns.iter().enumerate() {
+                    let team = ctf.team_mut(index);
+                    team.base_pos = *spawn;
+                    team.flag_pos = *spawn;
+                }
+                world.set_mode(Some(Box::new(ctf)));
+                let mut rules = MatchRules::new(GameModeType::Ctf, DEFAULT_CTF_CAPTURE_LIMIT);
+                rules.set_spawn_positions(spawns);
+                (GameModeType::Ctf, rules)
+            }
+            GameModeType::Tc => {
+                let mut tc = TcGameMode::new();
+                tc.capture_limit = DEFAULT_TC_CAPTURE_LIMIT;
+                for position in terrain_positions(&world) {
+                    tc.add_territory(TcTerritory {
+                        pos: position,
+                        owner_team_id: 2,
+                        capturing_team_id: -1,
+                        progress_base_pos: 0.0,
+                        progress_rate: 0.0,
+                        progress_start_time: 0.0,
+                    });
+                }
+                world.set_mode(Some(Box::new(tc)));
+                let mut rules = MatchRules::new(GameModeType::Tc, DEFAULT_TC_CAPTURE_LIMIT);
+                rules.set_spawn_positions(spawns);
+                (GameModeType::Tc, rules)
+            }
+        };
+
+        let kill_log = KillLog::new();
+        world.set_listener(Some(Box::new(KillListener {
+            log: kill_log.clone(),
+        })));
 
         Self {
             world,
             bots: Vec::new(),
             next_player_id: 0,
-            capture_limit: 10,
             name_counter: 0,
+            rules,
+            kill_log,
         }
     }
 
@@ -77,24 +163,17 @@ impl LocalServer {
     }
 
     /// Spawns a player on the terrain and registers it in the world.
-    pub fn spawn_player(
-        &mut self,
-        team: i32,
-        weapon: WeaponType,
-        name: &str,
-    ) -> CoreResult<i32> {
+    pub fn spawn_player(&mut self, team: i32, weapon: WeaponType, name: &str) -> CoreResult<i32> {
         let player_id = self.next_player_id;
         self.next_player_id += 1;
 
-        let (x, y) = spawn_position(player_id);
-        let ground = ground_height(&self.world, x, y);
-        let position = Vector3::make(x as f32 + 0.5, y as f32 + 0.5, ground as f32 + 1.0);
+        let (x, y) = spawn_position(player_id, team);
+        let position = standing_position(&self.world, x, y);
 
         let color = self.world.get_team(team).color;
         let mut player = Player::new(&self.world, player_id, weapon, team, position, color)?;
         player.set_tool(&mut self.world, ToolType::Weapon)?;
-        self.world
-            .set_player(player_id as usize, Some(player))?;
+        self.world.set_player(player_id as usize, Some(player))?;
 
         if let Some(persistent) = self.world.player_persistent_mut(player_id as usize) {
             persistent.name = name.to_owned();
@@ -125,10 +204,7 @@ impl LocalServer {
                 let _ = player.set_weapon_input(world, weapon_input);
             })
             .ok_or_else(|| {
-                CoreError::new(
-                    "RuntimeError",
-                    format!("player {player_id} does not exist"),
-                )
+                CoreError::new("RuntimeError", format!("player {player_id} does not exist"))
             })?;
         Ok(())
     }
@@ -140,21 +216,126 @@ impl LocalServer {
         Ok(())
     }
 
+    /// The authoritative round rules.
+    pub fn rules(&self) -> &MatchRules {
+        &self.rules
+    }
+
+    pub fn rules_mut(&mut self) -> &mut MatchRules {
+        &mut self.rules
+    }
+
+    /// Removes a player from the match, dropping any carried intel first.
+    pub fn disconnect_player(&mut self, player_id: i32) -> CoreResult<()> {
+        if player_id < 0 || player_id as usize >= self.world.num_player_slots() {
+            return Err(CoreError::new(
+                "RuntimeError",
+                format!("player {player_id} does not exist"),
+            ));
+        }
+        self.rules
+            .on_player_disconnected(&mut self.world, player_id);
+        self.world.set_player(player_id as usize, None)?;
+        self.bots.retain(|bot| bot.player_id() != player_id);
+        Ok(())
+    }
+
     /// Advances bots and the authoritative world by `dt` seconds.
     pub fn advance(&mut self, dt: f32) -> CoreResult<()> {
-        for bot in &mut self.bots {
-            bot.update(dt);
+        let goals: Vec<Option<Vector3>> = self
+            .bots
+            .iter()
+            .map(|bot| self.bot_goal(bot.player_id()))
+            .collect();
+
+        for (bot, goal) in self.bots.iter_mut().zip(goals) {
             let index = bot.player_id() as usize;
+            let position = self
+                .world
+                .get_player(index)
+                .map(|player| player.position())
+                .unwrap_or_else(Vector3::zero);
+            bot.update(dt, position, goal);
             let yaw = bot.yaw();
             let input = bot.input();
             let weapon_input = bot.weapon_input();
-            self.world.with_player_mut(index, |player, _world| {
+            self.world.with_player_mut(index, |player, world| {
                 player.set_orientation(Vector3::make(yaw.cos(), yaw.sin(), 0.0));
-                let _ = player.set_input(_world, input);
-                let _ = player.set_weapon_input(_world, weapon_input);
+                let _ = player.set_input(world, input);
+                let _ = player.set_weapon_input(world, weapon_input);
             });
         }
-        self.world.advance(dt)
+
+        self.world.advance(dt)?;
+        let kills = self.kill_log.drain();
+        self.rules.advance(&mut self.world, dt, &kills);
+        Ok(())
+    }
+
+    /// Picks a bot objective: the enemy intel or base in CTF, the nearest
+    /// neutral (then enemy) territory in TC.
+    fn bot_goal(&self, player_id: i32) -> Option<Vector3> {
+        let player = self.world.get_player(player_id as usize)?;
+        let team = player.team_id();
+        if !(0..2).contains(&team) {
+            return None;
+        }
+        let position = player.position();
+        match self.rules.mode() {
+            GameModeType::Ctf => {
+                let ctf = self
+                    .world
+                    .get_mode()?
+                    .as_any()
+                    .downcast_ref::<CtfGameMode>()?;
+                let own = ctf.team(team as usize);
+                if own.has_intel && own.carrier == player_id as u32 {
+                    return Some(own.base_pos);
+                }
+                let enemy = 1 - team as usize;
+                let enemy_flag = ctf.team(enemy).flag_pos;
+                let enemy_base = ctf.team(enemy).base_pos;
+                if own.has_intel {
+                    Some(enemy_base)
+                } else if enemy_flag != enemy_base {
+                    Some(enemy_flag)
+                } else {
+                    Some(enemy_base)
+                }
+            }
+            GameModeType::Tc => {
+                let tc = self
+                    .world
+                    .get_mode()?
+                    .as_any()
+                    .downcast_ref::<TcGameMode>()?;
+                let mut nearest_neutral: Option<(f32, Vector3)> = None;
+                let mut nearest_enemy: Option<(f32, Vector3)> = None;
+                for index in 0..tc.num_territories() {
+                    let Some(territory) = tc.territory(index) else {
+                        continue;
+                    };
+                    if territory.owner_team_id == team {
+                        continue;
+                    }
+                    let distance = horizontal_distance(territory.pos, position);
+                    if territory.owner_team_id == 2 {
+                        if nearest_neutral
+                            .map(|(best, _)| distance < best)
+                            .unwrap_or(true)
+                        {
+                            nearest_neutral = Some((distance, territory.pos));
+                        }
+                    } else if nearest_enemy
+                        .map(|(best, _)| distance < best)
+                        .unwrap_or(true)
+                    {
+                        nearest_enemy = Some((distance, territory.pos));
+                    }
+                }
+                nearest_neutral.or(nearest_enemy).map(|(_, pos)| pos)
+            }
+        }
     }
 
     /// Packets a client needs when it first joins.
@@ -179,21 +360,37 @@ impl LocalServer {
         packets
     }
 
-    /// Per-tick update packet.
-    pub fn snapshot(&self) -> Vec<ServerPacket> {
-        vec![ServerPacket::WorldUpdate(self.world_update())]
+    /// Per-tick update packet. Round events produced by `advance` are drained
+    /// here, followed by a `StateData` refresh when scores or ownership
+    /// changed, and finally the world transform update.
+    pub fn snapshot(&mut self) -> Vec<ServerPacket> {
+        let mut packets = self.rules.take_pending();
+        if self.rules.take_state_dirty() {
+            packets.push(ServerPacket::StateData(self.state_data()));
+        }
+        packets.push(ServerPacket::WorldUpdate(self.world_update()));
+        packets
     }
 
     fn world_update(&self) -> Vec<WorldUpdateEntry> {
+        // V075 `WorldUpdate` entries are positional, so every slot up to the
+        // last spawned player must be present. Missing players (disconnected)
+        // are sent as zero transforms, which the client ignores.
         let mut entries = Vec::new();
         for index in 0..self.next_player_id as usize {
-            if let Some(player) = self.world.get_player(index) {
-                entries.push(WorldUpdateEntry {
+            let entry = match self.world.get_player(index) {
+                Some(player) => WorldUpdateEntry {
                     player_id: index as u8,
                     position: player.position(),
                     front: player.front(),
-                });
-            }
+                },
+                None => WorldUpdateEntry {
+                    player_id: index as u8,
+                    position: Vector3::zero(),
+                    front: Vector3::zero(),
+                },
+            };
+            entries.push(entry);
         }
         entries
     }
@@ -206,42 +403,101 @@ impl LocalServer {
                 name: t.name.clone(),
             }
         };
-        let ctf = self
+        let mode = if let Some(ctf) = self
             .world
             .get_mode()
             .and_then(|mode| mode.as_any().downcast_ref::<CtfGameMode>())
-            .map(|mode| CtfState {
-                scores: [mode.team(0).score as u8, mode.team(1).score as u8],
-                capture_limit: self.capture_limit as u8,
-                has_intel: [mode.team(0).has_intel, mode.team(1).has_intel],
-                carriers: [mode.team(0).carrier as u8, mode.team(1).carrier as u8],
-                flag_pos: [mode.team(0).flag_pos, mode.team(1).flag_pos],
-                base_pos: [mode.team(0).base_pos, mode.team(1).base_pos],
+        {
+            ModeState::Ctf(CtfState {
+                scores: [ctf.team(0).score as u8, ctf.team(1).score as u8],
+                capture_limit: ctf.capture_limit as u8,
+                has_intel: [ctf.team(0).has_intel, ctf.team(1).has_intel],
+                carriers: [ctf.team(0).carrier as u8, ctf.team(1).carrier as u8],
+                flag_pos: [ctf.team(0).flag_pos, ctf.team(1).flag_pos],
+                base_pos: [ctf.team(0).base_pos, ctf.team(1).base_pos],
             })
-            .unwrap_or(CtfState {
+        } else if let Some(tc) = self
+            .world
+            .get_mode()
+            .and_then(|mode| mode.as_any().downcast_ref::<TcGameMode>())
+        {
+            let territories = (0..tc.num_territories())
+                .filter_map(|index| {
+                    tc.territory(index).map(|territory| TcTerritoryState {
+                        pos: territory.pos,
+                        owner: territory.owner_team_id.max(0) as u8,
+                    })
+                })
+                .collect();
+            ModeState::Tc(territories)
+        } else {
+            ModeState::Ctf(CtfState {
                 scores: [0, 0],
-                capture_limit: self.capture_limit as u8,
+                capture_limit: self.rules.capture_limit() as u8,
                 has_intel: [false, false],
                 carriers: [0, 0],
                 flag_pos: [Vector3::zero(); 2],
                 base_pos: [Vector3::zero(); 2],
-            });
+            })
+        };
         StateData {
             player_id: 0,
             fog_color: self.world.get_fog_color(),
             teams: [team(0), team(1)],
-            mode: ModeState::Ctf(ctf),
+            mode,
         }
     }
 }
 
-fn spawn_position(player_id: i32) -> (i32, i32) {
-    let angle = player_id as f32 * 1.7;
-    let radius = 12.0 + (player_id % 5) as f32 * 6.0;
-    (
-        (256.0 + angle.cos() * radius) as i32,
-        (256.0 + angle.sin() * radius) as i32,
+/// Team base centers on the 512×512 map.
+fn team_base_xy(team: i32) -> (i32, i32) {
+    match team {
+        0 => (96, 96),
+        _ => (416, 416),
+    }
+}
+
+/// Terrain-following team base position (the player origin for standing on the
+/// ground).
+fn base_position(world: &World, team: i32) -> Vector3 {
+    let (x, y) = team_base_xy(team);
+    standing_position(world, x, y)
+}
+
+/// Neutral TC points, spread over the playable area.
+fn terrain_positions(world: &World) -> Vec<Vector3> {
+    const POINTS: [(i32, i32); 5] = [(256, 256), (256, 128), (256, 384), (128, 256), (384, 256)];
+    POINTS
+        .iter()
+        .map(|&(x, y)| standing_position(world, x, y))
+        .collect()
+}
+
+/// Player origin height: the top of the player box is `2.25` units above its
+/// feet, and the feet rest on the highest solid block. A tiny extra lift keeps
+/// the first horizontal collision test off the ground block's exact boundary.
+fn standing_position(world: &World, x: i32, y: i32) -> Vector3 {
+    Vector3::make(
+        x as f32 + 0.5,
+        y as f32 + 0.5,
+        ground_height(world, x, y) as f32 - 2.26,
     )
+}
+
+fn spawn_position(player_id: i32, team: i32) -> (i32, i32) {
+    let (base_x, base_y) = team_base_xy(team);
+    let angle = player_id as f32 * 1.7;
+    let radius = 2.0 + (player_id % 4) as f32 * 1.5;
+    (
+        (base_x as f32 + angle.cos() * radius) as i32,
+        (base_y as f32 + angle.sin() * radius) as i32,
+    )
+}
+
+fn horizontal_distance(a: Vector3, b: Vector3) -> f32 {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    (dx * dx + dy * dy).sqrt()
 }
 
 fn ground_height(world: &World, x: i32, y: i32) -> i32 {
@@ -280,7 +536,7 @@ impl LocalServer {
                 return Err(CoreError::new(
                     "RuntimeError",
                     "Unsupported client packet for the local server",
-                ))
+                ));
             }
         }
         Ok(())
@@ -304,7 +560,7 @@ mod tests {
         assert_eq!(server.num_bots(), 3);
         for id in 0..3 {
             let player = server.world().get_player(id).unwrap();
-            assert!(player.position().z >= 1.0);
+            assert!(player.position().z > -3.0);
             assert_eq!(player.team_id(), (id % 2) as i32);
         }
     }
@@ -325,9 +581,7 @@ mod tests {
     #[test]
     fn human_player_receives_input() {
         let mut server = LocalServer::new(GameMap::new());
-        let id = server
-            .spawn_player(0, WeaponType::Rifle, "Player")
-            .unwrap();
+        let id = server.spawn_player(0, WeaponType::Rifle, "Player").unwrap();
         let before = server.world().get_player(id as usize).unwrap().position();
         server
             .set_player_input(
@@ -350,7 +604,15 @@ mod tests {
         let server = server();
         let packets = server.initial_packets();
         assert!(matches!(packets[0], ServerPacket::StateData(_)));
-        assert!(packets.iter().any(|p| matches!(p, ServerPacket::CreatePlayer { .. })));
-        assert!(packets.iter().any(|p| matches!(p, ServerPacket::WorldUpdate(_))));
+        assert!(
+            packets
+                .iter()
+                .any(|p| matches!(p, ServerPacket::CreatePlayer { .. }))
+        );
+        assert!(
+            packets
+                .iter()
+                .any(|p| matches!(p, ServerPacket::WorldUpdate(_)))
+        );
     }
 }
