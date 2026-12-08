@@ -27,14 +27,52 @@ impl LocalMatch {
         Self::new_with_maps(GameMap::procedural(), GameMap::procedural(), bot_count)
     }
 
+    /// Creates a procedural match whose human player joins with the chosen
+    /// team, weapon and display name.
+    pub fn new_with_options(
+        bot_count: usize,
+        team: i32,
+        weapon: osp_client::WeaponType,
+        name: &str,
+    ) -> CoreResult<Self> {
+        Self::new_with_maps_and_options(
+            GameMap::procedural(),
+            GameMap::procedural(),
+            bot_count,
+            team,
+            weapon,
+            name,
+        )
+    }
+
     /// Creates a match with explicit maps (useful for tests) and bot count.
     pub fn new_with_maps(
         server_map: GameMap,
         client_map: GameMap,
         bot_count: usize,
     ) -> CoreResult<Self> {
+        Self::new_with_maps_and_options(
+            server_map,
+            client_map,
+            bot_count,
+            0,
+            osp_client::WeaponType::Rifle,
+            "Player",
+        )
+    }
+
+    /// Creates a match with explicit maps and a human player that joins with
+    /// the chosen team, weapon and display name.
+    pub fn new_with_maps_and_options(
+        server_map: GameMap,
+        client_map: GameMap,
+        bot_count: usize,
+        team: i32,
+        weapon: osp_client::WeaponType,
+        name: &str,
+    ) -> CoreResult<Self> {
         let mut server = LocalServer::new(server_map);
-        let local_player_id = server.spawn_player(0, osp_client::WeaponType::Rifle, "Player")?;
+        let local_player_id = server.spawn_player(team, weapon, name)?;
         server.spawn_default_bots(bot_count)?;
 
         let mut client_world = World::new(server.world().game_properties().clone());
@@ -73,11 +111,7 @@ impl LocalMatch {
     }
 
     /// Sends the local player's input to the authoritative server.
-    pub fn set_input(
-        &mut self,
-        input: PlayerInput,
-        weapon_input: WeaponInput,
-    ) -> CoreResult<()> {
+    pub fn set_input(&mut self, input: PlayerInput, weapon_input: WeaponInput) -> CoreResult<()> {
         self.server
             .set_player_input(self.local_player_id, input, weapon_input)
     }
@@ -230,6 +264,63 @@ mod tests {
             assert!(game.client_world().get_player(id).is_some());
         }
         assert!(game.client_world().get_player(0).is_some());
+    }
+
+    #[test]
+    fn chosen_team_weapon_and_name_reach_the_player_and_client() {
+        let game = LocalMatch::new_with_maps_and_options(
+            GameMap::new(),
+            GameMap::new(),
+            1,
+            1,
+            osp_client::WeaponType::Smg,
+            "Tester",
+        )
+        .unwrap();
+
+        let player = game
+            .server()
+            .world()
+            .get_player(game.local_player_id() as usize)
+            .unwrap();
+        assert_eq!(player.team_id(), 1);
+        assert_eq!(player.weapon_type(), osp_client::WeaponType::Smg);
+        let persistent = game
+            .server()
+            .world()
+            .player_persistent(game.local_player_id() as usize)
+            .unwrap();
+        assert_eq!(persistent.name, "Tester");
+
+        let client = game.client_world();
+        let client_player = client
+            .get_player(game.local_player_id() as usize)
+            .expect("the chosen player reaches the client world");
+        assert_eq!(client_player.team_id(), 1);
+        assert_eq!(client_player.weapon_type(), osp_client::WeaponType::Smg);
+        assert_eq!(
+            client
+                .player_persistent(game.local_player_id() as usize)
+                .unwrap()
+                .name,
+            "Tester"
+        );
+    }
+
+    #[test]
+    fn legacy_constructors_still_spawn_the_default_player() {
+        let game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 1).unwrap();
+        let player = game.local_player().unwrap();
+        assert_eq!(player.team_id(), 0);
+        assert_eq!(player.weapon_type(), osp_client::WeaponType::Rifle);
+        assert_eq!(
+            game.server()
+                .world()
+                .player_persistent(game.local_player_id() as usize)
+                .unwrap()
+                .name,
+            "Player"
+        );
     }
 }
 

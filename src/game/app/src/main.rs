@@ -44,7 +44,7 @@ use osp_ui::{
     MenuAction, MenuKey, Panel, Preferences, Rect, Scoreboard, View,
 };
 
-use session::{GameSession, SessionPhase};
+use session::{GameSession, JoinOptions, SessionPhase};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FIXED_DT: f32 = 1.0 / 60.0;
@@ -69,6 +69,61 @@ const AUDIO_ROLLOFF: f32 = 0.12;
 /// Gain used when there is no local listener (dead, map loading, menus).
 const AUDIO_FALLBACK_GAIN: f32 = 0.7;
 
+/// Display name used for the human player in local and remote matches.
+const PLAYER_NAME: &str = "Player";
+
+const TEAM_GREEN: i32 = 0;
+const TEAM_RED: i32 = 1;
+
+/// Human-readable label for a team index (`0` = Green, `1` = Red).
+fn team_label(team: i32) -> &'static str {
+    if team == TEAM_RED { "Red" } else { "Green" }
+}
+
+/// The team used after pressing Enter on the `Team` row.
+fn next_team(team: i32) -> i32 {
+    if team == TEAM_RED {
+        TEAM_GREEN
+    } else {
+        TEAM_RED
+    }
+}
+
+fn parse_team(value: &str) -> Result<i32, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "green" => Ok(TEAM_GREEN),
+        "red" => Ok(TEAM_RED),
+        _ => Err(format!("--team must be green or red: {value}")),
+    }
+}
+
+/// Human-readable label for a weapon.
+fn weapon_label(weapon: WeaponType) -> &'static str {
+    match weapon {
+        WeaponType::Rifle => "Rifle",
+        WeaponType::Smg => "SMG",
+        WeaponType::Shotgun => "Shotgun",
+    }
+}
+
+/// The weapon used after pressing Enter on the `Weapon` row.
+fn next_weapon(weapon: WeaponType) -> WeaponType {
+    match weapon {
+        WeaponType::Rifle => WeaponType::Smg,
+        WeaponType::Smg => WeaponType::Shotgun,
+        WeaponType::Shotgun => WeaponType::Rifle,
+    }
+}
+
+fn parse_weapon(value: &str) -> Result<WeaponType, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "rifle" => Ok(WeaponType::Rifle),
+        "smg" => Ok(WeaponType::Smg),
+        "shotgun" => Ok(WeaponType::Shotgun),
+        _ => Err(format!("--weapon must be rifle, smg or shotgun: {value}")),
+    }
+}
+
 fn print_help(program: &str) {
     println!("Usage: {program} [OPTIONS]");
     println!();
@@ -85,6 +140,8 @@ fn print_help(program: &str) {
     println!("  --camera X,Y,Z,YAW,PITCH  Camera for the headless render");
     println!("  --audio-test            Play one synthesized sound and exit");
     println!("  --bots N                Bots in the local match (default 10)");
+    println!("  --team green|red         Team used for the next match (default green)");
+    println!("  --weapon rifle|smg|shotgun  Weapon used for the next match (default rifle)");
     println!("  --connect ADDRESS       Connect to an aos://HOST:PORT:0.75 server");
     println!();
     println!("Wayland only. WASD move, Space jump, Ctrl crouch, Shift sprint,");
@@ -103,6 +160,10 @@ struct Options {
     region: Option<Region>,
     camera: Camera,
     bots: usize,
+    /// Team used when the player starts a local match or joins a server.
+    team: i32,
+    /// Weapon used when the player starts a local match or joins a server.
+    weapon: WeaponType,
     /// Server address given with `--connect`; connected right after the window
     /// and GPU are ready.
     connect: Option<String>,
@@ -123,6 +184,8 @@ impl Default for Options {
             region: Some((128, 128, 256, 256)),
             camera,
             bots: 10,
+            team: TEAM_GREEN,
+            weapon: WeaponType::Rifle,
             connect: None,
         }
     }
@@ -159,6 +222,20 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     .ok_or_else(|| "--bots needs a number".to_owned())?
                     .parse()
                     .map_err(|_| "--bots must be a number".to_owned())?;
+            }
+            "--team" => {
+                i += 1;
+                options.team = parse_team(
+                    args.get(i)
+                        .ok_or_else(|| "--team needs green or red".to_owned())?,
+                )?;
+            }
+            "--weapon" => {
+                i += 1;
+                options.weapon = parse_weapon(
+                    args.get(i)
+                        .ok_or_else(|| "--weapon needs rifle, smg or shotgun".to_owned())?,
+                )?;
             }
             "--output" => {
                 i += 1;
@@ -450,15 +527,19 @@ impl WorldListener for AudioQueue {
 // Graphics / game state
 // ---------------------------------------------------------------------------
 
-/// Builds the offline match and routes its authoritative world events
-/// (footsteps, shots, hits) to audio and to the local effect spawner.
+/// Builds the offline match for the chosen team/weapon and routes its
+/// authoritative world events (footsteps, shots, hits) to audio and to the
+/// local effect spawner.
 fn build_local_match(
     bots: usize,
+    team: i32,
+    weapon: WeaponType,
     audio_queue: &Arc<Mutex<Vec<SoundEvent>>>,
     effect_queue: &Arc<Mutex<Vec<EffectSpawn>>>,
     feedback: &Arc<Mutex<FeedbackSignals>>,
 ) -> Result<osp_server::LocalMatch, String> {
-    let mut game = osp_server::LocalMatch::new_with_bots(bots).map_err(|e| e.to_string())?;
+    let mut game = osp_server::LocalMatch::new_with_options(bots, team, weapon, PLAYER_NAME)
+        .map_err(|e| e.to_string())?;
     let local_player_id = game.local_player_id();
     game.server_mut()
         .world_mut()
@@ -508,6 +589,13 @@ struct Graphics {
     game: GameSession,
     /// Bot count used to rebuild the offline match when leaving a server.
     bots: usize,
+    /// Team chosen in the startup menu for the next match.
+    selected_team: i32,
+    /// Weapon chosen in the startup menu for the next match.
+    selected_weapon: WeaponType,
+    /// Team/weapon the current offline match was built with, so pressing Play
+    /// again only rebuilds when the selection changed.
+    local_selection: Option<(i32, WeaponType)>,
     /// Renderer generation of the map currently meshed; rebuilt when a remote
     /// map finishes downloading.
     render_map_generation: u64,
@@ -610,6 +698,8 @@ impl Graphics {
         feedback: Arc<Mutex<FeedbackSignals>>,
         renderer: Renderer,
         connect_input: Option<String>,
+        selected_team: i32,
+        selected_weapon: WeaponType,
     ) -> Result<Self, String> {
         let audio = match AudioEngine::new() {
             Ok(engine) => {
@@ -637,6 +727,9 @@ impl Graphics {
             entities: LocalEntityList::new(),
             game,
             bots,
+            selected_team,
+            selected_weapon,
+            local_selection: Some((selected_team, selected_weapon)),
             render_map_generation: 0,
             remote_listener_attached: false,
             connect_input,
@@ -668,11 +761,36 @@ impl Graphics {
             viewmodel_recoil: 0.0,
             muzzle_flash: None,
         };
+        graphics.refresh_menu_labels();
         graphics.push_startup_help();
         graphics.sync_camera();
         // The startup menu owns the pointer until the player picks Play.
         graphics.release_cursor();
         Ok(graphics)
+    }
+
+    /// Rewrites the Team/Weapon rows so they show the current selection.
+    fn refresh_menu_labels(&mut self) {
+        self.menu.set_label(
+            MenuAction::CycleTeam,
+            format!("Team: {}", team_label(self.selected_team)),
+        );
+        self.menu.set_label(
+            MenuAction::CycleWeapon,
+            format!("Weapon: {}", weapon_label(self.selected_weapon)),
+        );
+    }
+
+    /// Cycles the startup team selection and updates the menu label.
+    fn cycle_team(&mut self) {
+        self.selected_team = next_team(self.selected_team);
+        self.refresh_menu_labels();
+    }
+
+    /// Cycles the startup weapon selection and updates the menu label.
+    fn cycle_weapon(&mut self) {
+        self.selected_weapon = next_weapon(self.selected_weapon);
+        self.refresh_menu_labels();
     }
 
     /// Fills the console and chat with a short usage hint (no assets).
@@ -1216,17 +1334,22 @@ impl Graphics {
         self.grab_cursor();
     }
 
-    /// Starts (or restarts) the offline match and enters it.
+    /// Starts (or restarts) the offline match with the selected team/weapon
+    /// and enters it.
     fn start_local_game(&mut self) -> Result<(), String> {
-        if !matches!(self.game, GameSession::Local(_)) {
+        let selection = (self.selected_team, self.selected_weapon);
+        if !matches!(self.game, GameSession::Local(_)) || self.local_selection != Some(selection) {
             let local = build_local_match(
                 self.bots,
+                selection.0,
+                selection.1,
                 &self.audio_queue,
                 &self.effect_queue,
                 &self.feedback,
             )?;
             self.game = GameSession::Local(local);
             self.remote_listener_attached = false;
+            self.local_selection = Some(selection);
         }
         self.start_game();
         Ok(())
@@ -1243,9 +1366,15 @@ impl Graphics {
     /// screen. Address errors stay in the editor; connection errors surface on
     /// the loading screen.
     fn connect_to(&mut self, text: &str) -> Result<(), String> {
-        let session = GameSession::connect(text)?;
+        let options = JoinOptions {
+            team: if self.selected_team == TEAM_RED { 1 } else { 0 },
+            weapon: self.selected_weapon,
+            name: PLAYER_NAME.to_owned(),
+        };
+        let session = GameSession::connect_with_options(text, options)?;
         self.game.disconnect();
         self.game = session;
+        self.local_selection = None;
         self.connect_input = text.trim().to_owned();
         self.connect_error = None;
         self.remote_listener_attached = false;
@@ -1279,8 +1408,11 @@ impl Graphics {
     fn show_menu(&mut self) {
         if self.game.is_remote() {
             self.game.disconnect();
+            let selection = (self.selected_team, self.selected_weapon);
             match build_local_match(
                 self.bots,
+                selection.0,
+                selection.1,
                 &self.audio_queue,
                 &self.effect_queue,
                 &self.feedback,
@@ -1288,6 +1420,7 @@ impl Graphics {
                 Ok(local) => {
                     self.game = GameSession::Local(local);
                     self.remote_listener_attached = false;
+                    self.local_selection = Some(selection);
                 }
                 Err(err) => eprintln!("could not restart the offline match: {err}"),
             }
@@ -2259,6 +2392,9 @@ struct App {
     mouse_secondary: bool,
     camera: Camera,
     bots: usize,
+    /// Team/weapon selected at startup (`--team`, `--weapon`).
+    team: i32,
+    weapon: WeaponType,
     /// Address from `--connect`, consumed when the graphics are created.
     connect: Option<String>,
     /// Last pointer position in window (physical) coordinates.
@@ -2266,7 +2402,13 @@ struct App {
 }
 
 impl App {
-    fn new(camera: Camera, bots: usize, connect: Option<String>) -> Self {
+    fn new(
+        camera: Camera,
+        bots: usize,
+        team: i32,
+        weapon: WeaponType,
+        connect: Option<String>,
+    ) -> Self {
         Self {
             graphics: None,
             keys: HashSet::new(),
@@ -2274,6 +2416,8 @@ impl App {
             mouse_secondary: false,
             camera,
             bots,
+            team,
+            weapon,
             connect,
             pointer: (-1.0, -1.0),
         }
@@ -2299,6 +2443,8 @@ impl App {
         let feedback = Arc::new(Mutex::new(FeedbackSignals::default()));
         let game = GameSession::local(build_local_match(
             self.bots,
+            self.team,
+            self.weapon,
             &audio_queue,
             &effect_queue,
             &feedback,
@@ -2319,6 +2465,8 @@ impl App {
             feedback,
             renderer,
             self.connect.take(),
+            self.team,
+            self.weapon,
         )?;
         if let Some(target) = graphics.pending_connect.take() {
             eprintln!("connecting to {target}");
@@ -2337,8 +2485,8 @@ impl App {
     }
 
     /// Applies a menu choice. `Play` enters the offline match, `Connect` opens
-    /// the server editor, `Preferences` opens the settings panel and `Quit`
-    /// closes the window.
+    /// the server editor, `Team`/`Weapon` cycle the next match options,
+    /// `Preferences` opens the settings panel and `Quit` closes the window.
     fn activate_menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
             MenuAction::Play => {
@@ -2351,6 +2499,16 @@ impl App {
             MenuAction::Connect | MenuAction::JoinServer => {
                 if let Some(graphics) = self.graphics.as_mut() {
                     graphics.open_connect_editor();
+                }
+            }
+            MenuAction::CycleTeam => {
+                if let Some(graphics) = self.graphics.as_mut() {
+                    graphics.cycle_team();
+                }
+            }
+            MenuAction::CycleWeapon => {
+                if let Some(graphics) = self.graphics.as_mut() {
+                    graphics.cycle_weapon();
                 }
             }
             MenuAction::Preferences => {
@@ -2726,7 +2884,13 @@ fn main() -> ExitCode {
         }
     };
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(options.camera, options.bots, options.connect);
+    let mut app = App::new(
+        options.camera,
+        options.bots,
+        options.team,
+        options.weapon,
+        options.connect,
+    );
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("openspades: event loop failed: {err}");
         return ExitCode::FAILURE;
@@ -2736,7 +2900,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::mouse_look_delta;
+    use super::*;
 
     #[test]
     fn mouse_right_turns_right_and_mouse_down_looks_down() {
@@ -2746,5 +2910,42 @@ mod tests {
         let (longitude, latitude) = mouse_look_delta(0.0, 10.0);
         assert_eq!(longitude, 0.0);
         assert!(latitude < 0.0, "downward motion must look down");
+    }
+
+    #[test]
+    fn team_and_weapon_default_to_green_and_rifle() {
+        let options = parse_options(&[]).unwrap();
+        assert_eq!(options.team, TEAM_GREEN);
+        assert_eq!(options.weapon, WeaponType::Rifle);
+    }
+
+    #[test]
+    fn cli_parses_team_and_weapon() {
+        let args: Vec<String> = ["--team", "red", "--weapon", "smg"]
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect();
+        let options = parse_options(&args).unwrap();
+        assert_eq!(options.team, TEAM_RED);
+        assert_eq!(options.weapon, WeaponType::Smg);
+        assert_eq!(team_label(options.team), "Red");
+        assert_eq!(weapon_label(options.weapon), "SMG");
+    }
+
+    #[test]
+    fn invalid_team_and_weapon_are_rejected() {
+        let args = vec!["--team".to_owned(), "blue".to_owned()];
+        assert!(parse_options(&args).is_err());
+        let args = vec!["--weapon".to_owned(), "laser".to_owned()];
+        assert!(parse_options(&args).is_err());
+    }
+
+    #[test]
+    fn team_and_weapon_cycle_wrap_around() {
+        assert_eq!(next_team(TEAM_GREEN), TEAM_RED);
+        assert_eq!(next_team(TEAM_RED), TEAM_GREEN);
+        assert_eq!(next_weapon(WeaponType::Rifle), WeaponType::Smg);
+        assert_eq!(next_weapon(WeaponType::Smg), WeaponType::Shotgun);
+        assert_eq!(next_weapon(WeaponType::Shotgun), WeaponType::Rifle);
     }
 }

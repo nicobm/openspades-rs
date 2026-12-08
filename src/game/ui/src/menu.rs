@@ -16,6 +16,10 @@ pub enum MenuAction {
     Play,
     Connect,
     JoinServer,
+    /// Cycle the team used for the next match.
+    CycleTeam,
+    /// Cycle the weapon used for the next match.
+    CycleWeapon,
     Preferences,
     Quit,
 }
@@ -26,6 +30,8 @@ impl MenuAction {
             Self::Play => "Play",
             Self::Connect => "Connect",
             Self::JoinServer => "Join server",
+            Self::CycleTeam => "Team",
+            Self::CycleWeapon => "Weapon",
             Self::Preferences => "Preferences",
             Self::Quit => "Quit",
         }
@@ -89,11 +95,13 @@ impl Default for Menu {
 
 impl Menu {
     /// The startup menu shown before a match: offline Play, Connect to a
-    /// server, Preferences, Quit.
+    /// server, the team/weapon used for the next match, Preferences, Quit.
     pub fn startup() -> Self {
         Self::new(vec![
             MenuItem::new(MenuAction::Play),
             MenuItem::new(MenuAction::Connect),
+            MenuItem::new(MenuAction::CycleTeam),
+            MenuItem::new(MenuAction::CycleWeapon),
             MenuItem::new(MenuAction::Preferences),
             MenuItem::new(MenuAction::Quit),
         ])
@@ -148,6 +156,25 @@ impl Menu {
 
     pub fn items(&self) -> &[MenuItem] {
         &self.items
+    }
+
+    /// Replaces the label of the first item with `action`. Returns `false`
+    /// when the menu has no such item.
+    pub fn set_label(&mut self, action: MenuAction, label: impl Into<String>) -> bool {
+        if let Some(item) = self.items.iter_mut().find(|item| item.action == action) {
+            item.label = label.into();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Current label of the first item with `action`, if present.
+    pub fn label_for(&self, action: MenuAction) -> Option<&str> {
+        self.items
+            .iter()
+            .find(|item| item.action == action)
+            .map(|item| item.label.as_str())
     }
 
     pub fn selected(&self) -> usize {
@@ -340,7 +367,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_menu_lists_play_connect_preferences_quit() {
+    fn startup_menu_lists_play_connect_team_weapon_preferences_quit() {
         let menu = Menu::startup();
         assert_eq!(menu.title, "OpenSpades RS");
         let labels: Vec<&str> = menu
@@ -348,8 +375,29 @@ mod tests {
             .iter()
             .map(|item| item.label.as_str())
             .collect();
-        assert_eq!(labels, ["Play", "Connect", "Preferences", "Quit"]);
+        assert_eq!(
+            labels,
+            ["Play", "Connect", "Team", "Weapon", "Preferences", "Quit"]
+        );
         assert_eq!(menu.selected_action(), Some(MenuAction::Play));
+    }
+
+    #[test]
+    fn startup_menu_labels_can_be_updated() {
+        let mut menu = Menu::startup();
+        assert!(menu.set_label(MenuAction::CycleTeam, "Team: Red"));
+        assert!(menu.set_label(MenuAction::CycleWeapon, "Weapon: SMG"));
+        assert_eq!(menu.label_for(MenuAction::CycleTeam), Some("Team: Red"));
+        assert_eq!(menu.label_for(MenuAction::CycleWeapon), Some("Weapon: SMG"));
+        assert_eq!(
+            menu.items()[2].label.as_str(),
+            "Team: Red",
+            "the label lives on the existing row"
+        );
+        assert!(
+            !menu.set_label(MenuAction::JoinServer, "Nope"),
+            "missing actions are reported"
+        );
     }
 
     #[test]

@@ -23,10 +23,30 @@ use osp_server::LocalMatch;
 const POSITION_SEND_INTERVAL: f32 = 0.05;
 /// Seconds to wait for the ENet handshake before reporting a timeout.
 const CONNECT_TIMEOUT: f32 = 10.0;
-/// Client display name used when joining a server.
-const PLAYER_NAME: &str = "Player";
-/// Team requested on join (0 = blue, 1 = green).
-const JOIN_TEAM: u8 = 0;
+/// Client display name used when joining a server with default options.
+const DEFAULT_PLAYER_NAME: &str = "Player";
+
+/// Team, weapon and display name requested when joining a remote server.
+///
+/// [`Default`] reproduces the historical join behaviour (team 0, rifle,
+/// "Player"); the app overrides it with the startup menu selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinOptions {
+    /// Requested team index (0 = Green, 1 = Red in the startup menu).
+    pub team: u8,
+    pub weapon: WeaponType,
+    pub name: String,
+}
+
+impl Default for JoinOptions {
+    fn default() -> Self {
+        Self {
+            team: 0,
+            weapon: WeaponType::Rifle,
+            name: DEFAULT_PLAYER_NAME.to_owned(),
+        }
+    }
+}
 
 /// High-level state of a [`GameSession`], used to drive the loading screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,10 +88,13 @@ impl GameSession {
         Self::Local(match_)
     }
 
-    /// Parses `text` and starts connecting. A malformed address is reported
-    /// synchronously; connection failures surface later through
-    /// [`GameSession::error`].
-    pub fn connect(text: &str) -> Result<Self, String> {
+    /// Parses `text` and starts connecting with an explicit team, weapon and
+    /// display name. A malformed address is reported synchronously;
+    /// connection failures surface later through [`GameSession::error`].
+    ///
+    /// [`JoinOptions::default`] keeps the historical join (team 0, rifle,
+    /// "Player").
+    pub fn connect_with_options(text: &str, options: JoinOptions) -> Result<Self, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("Enter an aos:// server address".to_owned());
@@ -80,7 +103,7 @@ impl GameSession {
         if !address.valid() {
             return Err("Enter an aos:// server address".to_owned());
         }
-        Ok(Self::Remote(RemoteMatch::connect(address)))
+        Ok(Self::Remote(RemoteMatch::connect(address, options)))
     }
 
     pub fn is_remote(&self) -> bool {
@@ -322,6 +345,8 @@ impl GameSession {
 /// A remote match over ENet.
 pub struct RemoteMatch {
     client: NetClient,
+    /// Team, weapon and name sent in the join packet.
+    join_options: JoinOptions,
     /// World handed to the app before the real map arrives, so every accessor
     /// stays infallible while connecting.
     fallback_world: World,
@@ -339,11 +364,12 @@ pub struct RemoteMatch {
 }
 
 impl RemoteMatch {
-    fn connect(address: ServerAddress) -> Self {
+    fn connect(address: ServerAddress, join_options: JoinOptions) -> Self {
         let mut client = NetClient::new();
         let error = client.connect(&address).err().map(|err| err.to_string());
         Self {
             client,
+            join_options,
             fallback_world: World::new(GameProperties::new(ProtocolVersion::V075)),
             pending_input: PlayerInput::default(),
             pending_weapon_input: WeaponInput::default(),
@@ -355,6 +381,12 @@ impl RemoteMatch {
             error,
             events: Vec::new(),
         }
+    }
+
+    /// Team, weapon and name requested by this session's join packet.
+    #[cfg(test)]
+    fn join_options(&self) -> &JoinOptions {
+        &self.join_options
     }
 
     pub fn client_world(&self) -> &World {
@@ -521,8 +553,12 @@ impl RemoteMatch {
                 self.map_generation = self.map_generation.wrapping_add(1);
             }
             if !self.join_sent {
-                self.client
-                    .send_join(JOIN_TEAM, WeaponType::Rifle, PLAYER_NAME, 0)?;
+                self.client.send_join(
+                    self.join_options.team,
+                    self.join_options.weapon,
+                    &self.join_options.name,
+                    0,
+                )?;
                 self.join_sent = true;
             }
 
@@ -591,7 +627,10 @@ fn phase_for(status: NetClientStatus, has_local_player: bool, failed: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osp_client::GameMap;
+    use std::time::{Duration, Instant};
+
+    use osp_client::{GameMap, GameModeType};
+    use osp_server::NetworkServer;
 
     #[test]
     fn phase_mapping_covers_the_connection_lifecycle() {
@@ -623,14 +662,16 @@ mod tests {
 
     #[test]
     fn empty_address_is_rejected() {
-        assert!(GameSession::connect("   ").is_err());
+        assert!(GameSession::connect_with_options("   ", JoinOptions::default()).is_err());
     }
 
     #[test]
     fn remote_connect_starts_in_connecting_state() {
         // Port 1 on loopback is closed, but connect only sends a datagram; the
         // session exists immediately and no server is needed for this check.
-        let session = GameSession::connect("aos://127.0.0.1:1:0.75").unwrap();
+        let session =
+            GameSession::connect_with_options("aos://127.0.0.1:1:0.75", JoinOptions::default())
+                .unwrap();
         assert!(session.is_remote());
         assert_eq!(session.phase(), SessionPhase::Connecting);
         assert!(session.local_player().is_none());
@@ -656,5 +697,66 @@ mod tests {
         // Local actions are not routed over the network.
         assert!(game.take_events().is_empty());
         assert_eq!(game.map_generation(), 0);
+    }
+
+    #[test]
+    fn join_options_default_to_the_historical_join() {
+        let options = JoinOptions::default();
+        assert_eq!(options.team, 0);
+        assert_eq!(options.weapon, WeaponType::Rifle);
+        assert_eq!(options.name, "Player");
+    }
+
+    #[test]
+    fn remote_join_uses_the_chosen_team_weapon_and_name() {
+        let mut server =
+            NetworkServer::bind_with_map(("127.0.0.1", 0), GameMap::new(), GameModeType::Ctf, 0)
+                .unwrap();
+        let port = server.local_addr().unwrap().port();
+        let address = format!("aos://127.0.0.1:{port}:0.75");
+        let options = JoinOptions {
+            team: 1,
+            weapon: WeaponType::Smg,
+            name: "SmgGuy".to_owned(),
+        };
+        let mut session = GameSession::connect_with_options(&address, options).unwrap();
+        assert!(session.is_remote());
+        let GameSession::Remote(remote) = &session else {
+            panic!("connect_with_options did not create a remote session");
+        };
+        assert_eq!(
+            remote.join_options(),
+            &JoinOptions {
+                team: 1,
+                weapon: WeaponType::Smg,
+                name: "SmgGuy".to_owned(),
+            }
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && session.phase() != SessionPhase::Playing {
+            let _ = session.advance(1.0 / 60.0);
+            server.step().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            session.phase(),
+            SessionPhase::Playing,
+            "the session never joined: {}",
+            session.status_string().unwrap_or("unknown")
+        );
+
+        let player_id = session.local_player_id();
+        assert!(player_id >= 0, "no local player id");
+        let world = server.local_server().world();
+        let player = world
+            .get_player(player_id as usize)
+            .expect("the server did not spawn the joining player");
+        assert_eq!(player.team_id(), 1);
+        assert_eq!(player.weapon_type(), WeaponType::Smg);
+        assert_eq!(
+            world.player_persistent(player_id as usize).unwrap().name,
+            "SmgGuy"
+        );
     }
 }
