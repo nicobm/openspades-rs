@@ -2301,6 +2301,7 @@ impl Graphics {
         let _ = self.window.set_cursor_grab(CursorGrabMode::None);
         match self.window.set_cursor_grab(CursorGrabMode::Locked) {
             Ok(()) => {
+                eprintln!("[input] pointer locked");
                 self.cursor_locked = true;
                 self.cursor_grabbed = true;
                 self.window.set_cursor_visible(false);
