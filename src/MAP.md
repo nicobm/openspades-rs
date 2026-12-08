@@ -65,7 +65,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | World | `osp-client::world` | done | 128 slots, damage, block pipeline, regeneration, ray casts |
 | Player | `osp-client::player` | done | movement, collision, tools, hit boxes, animation state |
 | Weapon / grenades | `osp-client::weapon` / `grenade` | done | timing, ammo, reload, recoil, spread, fuse, bounce |
-| Local entities | `osp-client` | open | corpses, tracers, casings, particles |
+| Local entities | `osp-client` | done | corpses, tracers, casings, falling blocks, particles, smoke |
 | Game modes (CTF/TC) | `osp-client::game_mode` | partial | `BasicGameMode`; CTF/TC rules open |
 
 ### Wave 3 — networking
@@ -90,7 +90,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
 | Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
-| Workspace tests | all crates | 249 passing | `cargo test --workspace -j1` |
+| Workspace tests | all crates | 286 passing | `cargo test --workspace -j1` |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |
 | Map renderer / chunks | `osp-render::terrain` | partial | one-shot voxel mesh; chunk streaming open |
@@ -108,7 +108,7 @@ The original's 68 AngelScript files (~13.7k lines) are rewritten in Rust; none a
 | Main menu | `osp-ui::menu` | done | items, navigation, actions |
 | Startup screen, server list | `osp-ui` | open |
 | HUD + chat + scoreboard | `osp-ui::hud` | done | crosshair, health, ammo, chat, scoreboard |
-| Console | `osp-ui` | open |
+| Console + chat + preferences | `osp-ui` | done | line editor, history, chat, preferences, server list |
 | Preferences / config views | `osp-ui` | open |
 
 ### Wave 6 — audio
