@@ -36,7 +36,8 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Stopwatch | `osp-core::stopwatch` | done | monotonic elapsed time |
 | CpuID (inline asm) | `osp-core::cpuid` | done | `std::arch` CPUID/XGETBV, portable fallback |
 | Semaphore / lockable | `osp-core::sync` | done | Mutex + Condvar |
-| Threads / dispatch | `osp-core::thread` | open | thread pool + channels |
+| Threads | `osp-core::thread` | done | std::thread wrapper, Runnable, detach |
+| Concurrent dispatch pool | `osp-core::dispatch` | open | worker pool + channels |
 | Image codecs (PNG/TGA/JPEG) | `osp-codec::image` | done | `png`, `jpeg-decoder`/`jpeg-encoder`, custom TGA |
 | Audio codecs (WAV/Opus) | `osp-codec::audio` | done | WAV; Opus is an optional feature |
 | KV6/XVL loaders | `osp-core::voxel` | partial | KV6 done, other model formats open |

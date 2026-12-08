@@ -18,6 +18,7 @@ pub mod settings;
 pub mod stream;
 pub mod stopwatch;
 pub mod strings;
+pub mod thread;
 pub mod sync;
 pub mod version;
 pub mod voxel;
