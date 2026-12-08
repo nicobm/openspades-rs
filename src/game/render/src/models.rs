@@ -413,20 +413,20 @@ fn push_player_into(mesh: &mut ModelMesh, model: &PlayerModel) {
     let arm_angle = -swing * 0.45;
 
     // Legs (rotated around the hip).
-    let left_leg = body.then(&Xform::rotate_x(leg_angle, [-0.14, 0.0, hip_z]));
+    let left_leg = body.then(&Xform::rotate_x(leg_angle, [-0.16, 0.0, hip_z]));
     push_box(
         mesh,
         &left_leg,
-        [-0.08, -0.11, 0.0],
-        [0.08, 0.11, hip_z],
+        [-0.26, -0.11, 0.0],
+        [-0.06, 0.11, hip_z],
         pants,
     );
-    let right_leg = body.then(&Xform::rotate_x(-leg_angle, [0.14, 0.0, hip_z]));
+    let right_leg = body.then(&Xform::rotate_x(-leg_angle, [0.16, 0.0, hip_z]));
     push_box(
         mesh,
         &right_leg,
-        [-0.08, -0.11, 0.0],
-        [0.08, 0.11, hip_z],
+        [0.06, -0.11, 0.0],
+        [0.26, 0.11, hip_z],
         pants,
     );
 
@@ -444,16 +444,16 @@ fn push_player_into(mesh: &mut ModelMesh, model: &PlayerModel) {
     push_box(
         mesh,
         &left_arm,
-        [-0.05, -0.11, shoulder_z - 0.46],
-        [0.05, 0.11, shoulder_z],
+        [-0.37, -0.11, shoulder_z - 0.46],
+        [-0.25, 0.11, shoulder_z],
         sleeves,
     );
     let right_arm = body.then(&Xform::rotate_x(-arm_angle, [0.31, 0.0, shoulder_z]));
     push_box(
         mesh,
         &right_arm,
-        [-0.05, -0.11, shoulder_z - 0.46],
-        [0.05, 0.11, shoulder_z],
+        [0.25, -0.11, shoulder_z - 0.46],
+        [0.37, 0.11, shoulder_z],
         sleeves,
     );
 
@@ -1199,6 +1199,44 @@ mod tests {
     }
 
     #[test]
+    fn legs_and_arms_are_on_both_sides_of_the_body() {
+        let model = rifle_model();
+        let mesh = build_player_model(&model);
+        let pants = scaled(team_color(model.team_id), 0.55);
+        let sleeves = scaled(team_color(model.team_id), 0.8);
+        let matches = |color: [f32; 3], base: [f32; 3]| {
+            BOX_FACES
+                .iter()
+                .any(|face| (0..3).all(|axis| (color[axis] - base[axis] * face.shade).abs() < 1e-4))
+        };
+        let mut pants_sides = [0usize; 2];
+        let mut sleeve_sides = [0usize; 2];
+        for vertex in &mesh.vertices {
+            let local_y = vertex.position[1] - model.position.y;
+            let side = if local_y > 0.08 {
+                0
+            } else if local_y < -0.08 {
+                1
+            } else {
+                continue;
+            };
+            if matches(vertex.color, pants) {
+                pants_sides[side] += 1;
+            }
+            if matches(vertex.color, sleeves) {
+                sleeve_sides[side] += 1;
+            }
+        }
+        assert!(
+            pants_sides[0] > 0 && pants_sides[1] > 0,
+            "legs are not on both sides: {pants_sides:?}"
+        );
+        assert!(
+            sleeve_sides[0] > 0 && sleeve_sides[1] > 0,
+            "arms are not on both sides: {sleeve_sides:?}"
+        );
+    }
+
     fn player_has_two_dark_eyes_on_the_face() {
         let model = PlayerModel {
             position: Vector3::zero(),
