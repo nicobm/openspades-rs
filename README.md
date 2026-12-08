@@ -340,8 +340,9 @@ More notes: [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
 
 ## 13. License
 
-This port is free software under the **GNU General Public License v3.0 or
-later**. See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md).
+This port is free software under the **GNU General Public License v3.0**
+(GPL-3.0), because it is a derivative of both OpenSpades and piqueserver.
+See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md).
 
 It is an independent Rust port of OpenSpades, which is also GPL-3.0-or-later.
 A translation of GPL-covered code is a derivative work, so this project cannot
@@ -360,16 +361,17 @@ in code. Any future assets must be free-culture and GPL-compatible.
 
 ## 15. Credits and acknowledgements
 
-OpenSpades RS is an independent Rust rewrite. Its behavior is based on these
-free-software projects; this repository contains Rust rewrites, not their
-original source or assets.
+OpenSpades RS is a **Rust port derived from the source code** of OpenSpades
+and piqueserver. The C++ client, the Python server and their protocols were
+studied and translated into Rust; this repository contains the Rust port, not
+the original sources or assets.
 
 - **OpenSpades** — the original client, by yvt and contributors.
   <https://github.com/yvt/openspades> — GPL-3.0-or-later. Used as the
   reference for the client, rendering, simulation, protocol and UI behavior.
 - **piqueserver** — the Python Ace of Spades 0.75 server, by the piqueserver
   contributors. <https://github.com/piqueserver/piqueserver> — GPL-3.0.
-  Used as the behavioral reference for the Rust server in `src/server`.
+  The Rust server in `src/server` is a port derived from its source code.
 - **Ace of Spades 0.75, pyspades and pysnip** — Ben Aksoy, Mathias Kaerlev and
   contributors. The protocol, game rules and voxel formats originate there.
 - **ENet** — reliable UDP protocol and range coder, by Lee Salzman and
@@ -377,6 +379,8 @@ original source or assets.
   `src/crates/enet` reimplements the wire protocol and range coder; no C code
   is linked.
 
-These licenses are compatible with this project's **GPL-3.0-or-later**
-license. See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md) for the
-full texts and attribution.
+Because piqueserver is licensed under **GPL-3.0**, the combined port is
+distributed under **GPL-3.0**. The parts derived from OpenSpades remain
+available under GPL-3.0-or-later; the combined distribution is GPL-3.0.
+See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md) for the full texts
+and attribution.

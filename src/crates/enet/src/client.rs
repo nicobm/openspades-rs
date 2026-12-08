@@ -153,6 +153,10 @@ pub struct EnetClient {
     incoming_session_id: u16,
     outgoing_session_id: u16,
     connect_id: u32,
+    /// Value carried by the CONNECT command's `data` field. ENet exposes it to
+    /// the server as `peer.eventData`; pyspades/piqueserver stores the protocol
+    /// version there (3 for 0.75, 4 for 0.76).
+    connect_data: u32,
     mtu: u32,
     window_size: u32,
     state: ClientState,
@@ -190,6 +194,7 @@ impl EnetClient {
             incoming_session_id: 0xFF,
             outgoing_session_id: 0xFF,
             connect_id,
+            connect_data: 0,
             mtu,
             window_size: MAXIMUM_WINDOW_SIZE,
             state: ClientState::Disconnected,
@@ -214,6 +219,16 @@ impl EnetClient {
     pub fn with_connect_id(mut self, connect_id: u32) -> Self {
         self.connect_id = connect_id;
         self
+    }
+
+    /// Sets the CONNECT command's `data` field (ENet's `peer.eventData`).
+    pub fn with_connect_data(mut self, connect_data: u32) -> Self {
+        self.connect_data = connect_data;
+        self
+    }
+
+    pub fn connect_data(&self) -> u32 {
+        self.connect_data
     }
 
     /// Enables or disables range-coder compression (enabled by default, like
@@ -290,7 +305,7 @@ impl EnetClient {
             packet_throttle_acceleration: 2,
             packet_throttle_deceleration: 2,
             connect_id: self.connect_id,
-            data: 0,
+            data: self.connect_data,
         };
 
         let sequence = self.next_control_sequence();
@@ -346,6 +361,9 @@ impl EnetClient {
         if payload.len() <= fragment_capacity {
             let chan = &mut self.channels[channel_index];
             chan.outgoing_reliable_seq = chan.outgoing_reliable_seq.wrapping_add(1);
+            // Like ENet, a new reliable command resets the channel's
+            // unreliable sequence counter.
+            chan.outgoing_unreliable_seq = 0;
             let sequence = chan.outgoing_reliable_seq;
             chan.outgoing.push_back(Outgoing {
                 command: Command::SendReliable {
@@ -368,6 +386,7 @@ impl EnetClient {
         }
 
         let chan = &mut self.channels[channel_index];
+        chan.outgoing_unreliable_seq = 0;
         let start_sequence = chan.outgoing_reliable_seq.wrapping_add(1);
         for fragment_number in 0..fragment_count {
             chan.outgoing_reliable_seq = chan.outgoing_reliable_seq.wrapping_add(1);
@@ -1626,7 +1645,9 @@ mod tests {
     }
 
     fn connected_pair() -> (EnetClient, FakeServer) {
-        let mut client = EnetClient::new(3, 2, 576).with_connect_id(0x1234_5678);
+        let mut client = EnetClient::new(3, 2, 576)
+            .with_connect_id(0x1234_5678)
+            .with_connect_data(0x0b75);
         let mut server = FakeServer::new(7);
 
         let datagrams = client.connect();
@@ -1643,6 +1664,7 @@ mod tests {
                 assert_eq!(connect.channel_count, 2);
                 assert_eq!(connect.mtu, 576);
                 assert_eq!(connect.connect_id, 0x1234_5678);
+                assert_eq!(connect.data, 0x0b75);
                 assert_eq!(connect.window_size, MAXIMUM_WINDOW_SIZE);
             }
             other => panic!("expected CONNECT, got {other:?}"),

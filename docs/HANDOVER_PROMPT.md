@@ -12,7 +12,8 @@ root.
   code. Do not copy maps, textures, sounds or AngelScript files from the
   original repository.
 - Wayland only. Vulkan is preferred; wgpu's OpenGL backend is the fallback.
-- GPL-3.0-or-later. Keep `LICENSE.md` and `NOTICE.md`.
+- GPL-3.0 (combined port; piqueserver is GPL-3.0). Keep `LICENSE.md` and
+  `NOTICE.md`.
 - `build.py` is only the end-user Flatpak. `agent_tools/` is native
   development/testing tooling (Python). No other scripting languages.
 - Low-RAM VM: build/test with `--jobs 1` and no debuginfo.

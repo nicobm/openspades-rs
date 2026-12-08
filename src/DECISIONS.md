@@ -221,3 +221,18 @@ Consequences: The binary has no audio assets, no Opus dependency and no
 decoding cost. Sounds are synthetic/placeholder by design; free-culture
 sample packs or user mods can be added later behind the optional codec
 feature.
+
+## ADR-014: The combined port is distributed under GPL-3.0
+
+Status: accepted (2026-12-08)
+
+Context: The server is a Rust port derived from piqueserver, which is
+licensed under GPL-3.0 (version 3, without an "or later" grant). OpenSpades is
+GPL-3.0-or-later. A combined derivative work must satisfy both.
+
+Decision: Distribute the whole repository under GPL-3.0. Change Cargo
+metadata and AppStream to GPL-3.0, and state in README/NOTICE that the port is
+derived from both OpenSpades and piqueserver.
+
+Consequences: ADR-012 is superseded. OpenSpades-derived parts remain available
+under GPL-3.0-or-later, but the combined distribution is GPL-3.0.

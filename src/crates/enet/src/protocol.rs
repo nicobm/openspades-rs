@@ -1,8 +1,10 @@
 //! ENet wire structures (`Sources/ENet/include/enet/protocol.h`).
 //!
-//! All fields are little-endian and packed. The protocol header's `peer_id`
-//! carries flags and the session ID in its high bits; the command header
-//! carries the command number plus acknowledge/unsequenced flags.
+//! All multi-byte fields are in network byte order (big-endian), like
+//! `ENET_HOST_TO_NET_*` in the C library; single bytes are unchanged. The
+//! protocol header's `peer_id` carries flags and the session ID in its high
+//! bits; the command header carries the command number plus
+//! acknowledge/unsequenced flags.
 
 use osp_core::error::{CoreError, CoreResult};
 
@@ -77,7 +79,7 @@ impl ProtocolHeader {
         if data.len() < 2 {
             return Err(truncated());
         }
-        let raw = u16::from_le_bytes([data[0], data[1]]);
+        let raw = u16::from_be_bytes([data[0], data[1]]);
         let compressed = raw & HEADER_FLAG_COMPRESSED != 0;
         let has_time = raw & HEADER_FLAG_SENT_TIME != 0;
         let session_id = (raw & HEADER_SESSION_MASK) >> HEADER_SESSION_SHIFT;
@@ -87,7 +89,7 @@ impl ProtocolHeader {
             return Err(truncated());
         }
         let sent_time = if has_time {
-            Some(u16::from_le_bytes([data[2], data[3]]))
+            Some(u16::from_be_bytes([data[2], data[3]]))
         } else {
             None
         };
@@ -109,8 +111,8 @@ impl ProtocolHeader {
             raw |= HEADER_FLAG_COMPRESSED;
         }
         raw |= HEADER_FLAG_SENT_TIME;
-        let mut out = raw.to_le_bytes().to_vec();
-        out.extend_from_slice(&sent_time.to_le_bytes());
+        let mut out = raw.to_be_bytes().to_vec();
+        out.extend_from_slice(&sent_time.to_be_bytes());
         out
     }
 }
@@ -139,12 +141,12 @@ impl CommandHeader {
         Ok(Self {
             command: data[0],
             channel_id: data[1],
-            reliable_sequence_number: u16::from_le_bytes([data[2], data[3]]),
+            reliable_sequence_number: u16::from_be_bytes([data[2], data[3]]),
         })
     }
 
     fn write(&self) -> [u8; 4] {
-        let seq = self.reliable_sequence_number.to_le_bytes();
+        let seq = self.reliable_sequence_number.to_be_bytes();
         [self.command, self.channel_id, seq[0], seq[1]]
     }
 }
@@ -273,8 +275,8 @@ impl Command {
                 need(body, 4)?;
                 Self::Acknowledge {
                     header,
-                    received_reliable_sequence_number: u16::from_le_bytes([body[0], body[1]]),
-                    received_sent_time: u16::from_le_bytes([body[2], body[3]]),
+                    received_reliable_sequence_number: u16::from_be_bytes([body[0], body[1]]),
+                    received_sent_time: u16::from_be_bytes([body[2], body[3]]),
                 }
             }
             CommandNumber::Connect => {
@@ -295,7 +297,7 @@ impl Command {
                 need(body, 4)?;
                 Self::Disconnect {
                     header,
-                    data: u32::from_le_bytes([body[0], body[1], body[2], body[3]]),
+                    data: u32::from_be_bytes([body[0], body[1], body[2], body[3]]),
                 }
             }
             CommandNumber::Ping => Self::Ping { header },
@@ -303,56 +305,56 @@ impl Command {
                 need(body, 2)?;
                 Self::SendReliable {
                     header,
-                    data_length: u16::from_le_bytes([body[0], body[1]]),
+                    data_length: u16::from_be_bytes([body[0], body[1]]),
                 }
             }
             CommandNumber::SendUnreliable => {
                 need(body, 4)?;
                 Self::SendUnreliable {
                     header,
-                    unreliable_sequence_number: u16::from_le_bytes([body[0], body[1]]),
-                    data_length: u16::from_le_bytes([body[2], body[3]]),
+                    unreliable_sequence_number: u16::from_be_bytes([body[0], body[1]]),
+                    data_length: u16::from_be_bytes([body[2], body[3]]),
                 }
             }
             CommandNumber::SendUnsequenced => {
                 need(body, 4)?;
                 Self::SendUnsequenced {
                     header,
-                    unsequenced_group: u16::from_le_bytes([body[0], body[1]]),
-                    data_length: u16::from_le_bytes([body[2], body[3]]),
+                    unsequenced_group: u16::from_be_bytes([body[0], body[1]]),
+                    data_length: u16::from_be_bytes([body[2], body[3]]),
                 }
             }
             CommandNumber::SendFragment | CommandNumber::SendUnreliableFragment => {
                 need(body, 20)?;
                 Self::SendFragment {
                     header,
-                    start_sequence_number: u16::from_le_bytes([body[0], body[1]]),
-                    data_length: u16::from_le_bytes([body[2], body[3]]),
-                    fragment_count: u32::from_le_bytes([body[4], body[5], body[6], body[7]]),
-                    fragment_number: u32::from_le_bytes([body[8], body[9], body[10], body[11]]),
-                    total_length: u32::from_le_bytes([body[12], body[13], body[14], body[15]]),
-                    fragment_offset: u32::from_le_bytes([body[16], body[17], body[18], body[19]]),
+                    start_sequence_number: u16::from_be_bytes([body[0], body[1]]),
+                    data_length: u16::from_be_bytes([body[2], body[3]]),
+                    fragment_count: u32::from_be_bytes([body[4], body[5], body[6], body[7]]),
+                    fragment_number: u32::from_be_bytes([body[8], body[9], body[10], body[11]]),
+                    total_length: u32::from_be_bytes([body[12], body[13], body[14], body[15]]),
+                    fragment_offset: u32::from_be_bytes([body[16], body[17], body[18], body[19]]),
                 }
             }
             CommandNumber::BandwidthLimit => {
                 need(body, 8)?;
                 Self::BandwidthLimit {
                     header,
-                    incoming_bandwidth: u32::from_le_bytes([body[0], body[1], body[2], body[3]]),
-                    outgoing_bandwidth: u32::from_le_bytes([body[4], body[5], body[6], body[7]]),
+                    incoming_bandwidth: u32::from_be_bytes([body[0], body[1], body[2], body[3]]),
+                    outgoing_bandwidth: u32::from_be_bytes([body[4], body[5], body[6], body[7]]),
                 }
             }
             CommandNumber::ThrottleConfigure => {
                 need(body, 12)?;
                 Self::ThrottleConfigure {
                     header,
-                    packet_throttle_interval: u32::from_le_bytes([
+                    packet_throttle_interval: u32::from_be_bytes([
                         body[0], body[1], body[2], body[3],
                     ]),
-                    packet_throttle_acceleration: u32::from_le_bytes([
+                    packet_throttle_acceleration: u32::from_be_bytes([
                         body[4], body[5], body[6], body[7],
                     ]),
-                    packet_throttle_deceleration: u32::from_le_bytes([
+                    packet_throttle_deceleration: u32::from_be_bytes([
                         body[8], body[9], body[10], body[11],
                     ]),
                 }
@@ -373,31 +375,31 @@ impl Command {
                 received_sent_time,
                 ..
             } => {
-                out.extend_from_slice(&received_reliable_sequence_number.to_le_bytes());
-                out.extend_from_slice(&received_sent_time.to_le_bytes());
+                out.extend_from_slice(&received_reliable_sequence_number.to_be_bytes());
+                out.extend_from_slice(&received_sent_time.to_be_bytes());
             }
             Self::Connect { connect, .. } => write_connect(&mut out, connect),
             Self::VerifyConnect { verify, .. } => write_verify(&mut out, verify),
-            Self::Disconnect { data, .. } => out.extend_from_slice(&data.to_le_bytes()),
+            Self::Disconnect { data, .. } => out.extend_from_slice(&data.to_be_bytes()),
             Self::Ping { .. } => {}
             Self::SendReliable { data_length, .. } => {
-                out.extend_from_slice(&data_length.to_le_bytes())
+                out.extend_from_slice(&data_length.to_be_bytes())
             }
             Self::SendUnreliable {
                 unreliable_sequence_number,
                 data_length,
                 ..
             } => {
-                out.extend_from_slice(&unreliable_sequence_number.to_le_bytes());
-                out.extend_from_slice(&data_length.to_le_bytes());
+                out.extend_from_slice(&unreliable_sequence_number.to_be_bytes());
+                out.extend_from_slice(&data_length.to_be_bytes());
             }
             Self::SendUnsequenced {
                 unsequenced_group,
                 data_length,
                 ..
             } => {
-                out.extend_from_slice(&unsequenced_group.to_le_bytes());
-                out.extend_from_slice(&data_length.to_le_bytes());
+                out.extend_from_slice(&unsequenced_group.to_be_bytes());
+                out.extend_from_slice(&data_length.to_be_bytes());
             }
             Self::SendFragment {
                 start_sequence_number,
@@ -408,20 +410,20 @@ impl Command {
                 fragment_offset,
                 ..
             } => {
-                out.extend_from_slice(&start_sequence_number.to_le_bytes());
-                out.extend_from_slice(&data_length.to_le_bytes());
-                out.extend_from_slice(&fragment_count.to_le_bytes());
-                out.extend_from_slice(&fragment_number.to_le_bytes());
-                out.extend_from_slice(&total_length.to_le_bytes());
-                out.extend_from_slice(&fragment_offset.to_le_bytes());
+                out.extend_from_slice(&start_sequence_number.to_be_bytes());
+                out.extend_from_slice(&data_length.to_be_bytes());
+                out.extend_from_slice(&fragment_count.to_be_bytes());
+                out.extend_from_slice(&fragment_number.to_be_bytes());
+                out.extend_from_slice(&total_length.to_be_bytes());
+                out.extend_from_slice(&fragment_offset.to_be_bytes());
             }
             Self::BandwidthLimit {
                 incoming_bandwidth,
                 outgoing_bandwidth,
                 ..
             } => {
-                out.extend_from_slice(&incoming_bandwidth.to_le_bytes());
-                out.extend_from_slice(&outgoing_bandwidth.to_le_bytes());
+                out.extend_from_slice(&incoming_bandwidth.to_be_bytes());
+                out.extend_from_slice(&outgoing_bandwidth.to_be_bytes());
             }
             Self::ThrottleConfigure {
                 packet_throttle_interval,
@@ -429,9 +431,9 @@ impl Command {
                 packet_throttle_deceleration,
                 ..
             } => {
-                out.extend_from_slice(&packet_throttle_interval.to_le_bytes());
-                out.extend_from_slice(&packet_throttle_acceleration.to_le_bytes());
-                out.extend_from_slice(&packet_throttle_deceleration.to_le_bytes());
+                out.extend_from_slice(&packet_throttle_interval.to_be_bytes());
+                out.extend_from_slice(&packet_throttle_acceleration.to_be_bytes());
+                out.extend_from_slice(&packet_throttle_deceleration.to_be_bytes());
             }
         }
         out
@@ -456,24 +458,24 @@ fn command_body_size(command: &Command) -> usize {
 
 fn read_connect(b: &[u8]) -> Connect {
     Connect {
-        outgoing_peer_id: u16::from_le_bytes([b[0], b[1]]),
+        outgoing_peer_id: u16::from_be_bytes([b[0], b[1]]),
         incoming_session_id: b[2],
         outgoing_session_id: b[3],
-        mtu: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
-        window_size: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
-        channel_count: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
-        incoming_bandwidth: u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
-        outgoing_bandwidth: u32::from_le_bytes([b[20], b[21], b[22], b[23]]),
-        packet_throttle_interval: u32::from_le_bytes([b[24], b[25], b[26], b[27]]),
-        packet_throttle_acceleration: u32::from_le_bytes([b[28], b[29], b[30], b[31]]),
-        packet_throttle_deceleration: u32::from_le_bytes([b[32], b[33], b[34], b[35]]),
-        connect_id: u32::from_le_bytes([b[36], b[37], b[38], b[39]]),
-        data: u32::from_le_bytes([b[40], b[41], b[42], b[43]]),
+        mtu: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+        window_size: u32::from_be_bytes([b[8], b[9], b[10], b[11]]),
+        channel_count: u32::from_be_bytes([b[12], b[13], b[14], b[15]]),
+        incoming_bandwidth: u32::from_be_bytes([b[16], b[17], b[18], b[19]]),
+        outgoing_bandwidth: u32::from_be_bytes([b[20], b[21], b[22], b[23]]),
+        packet_throttle_interval: u32::from_be_bytes([b[24], b[25], b[26], b[27]]),
+        packet_throttle_acceleration: u32::from_be_bytes([b[28], b[29], b[30], b[31]]),
+        packet_throttle_deceleration: u32::from_be_bytes([b[32], b[33], b[34], b[35]]),
+        connect_id: u32::from_be_bytes([b[36], b[37], b[38], b[39]]),
+        data: u32::from_be_bytes([b[40], b[41], b[42], b[43]]),
     }
 }
 
 fn write_connect(out: &mut Vec<u8>, c: &Connect) {
-    out.extend_from_slice(&c.outgoing_peer_id.to_le_bytes());
+    out.extend_from_slice(&c.outgoing_peer_id.to_be_bytes());
     out.push(c.incoming_session_id);
     out.push(c.outgoing_session_id);
     for value in [
@@ -488,29 +490,29 @@ fn write_connect(out: &mut Vec<u8>, c: &Connect) {
         c.connect_id,
         c.data,
     ] {
-        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_slice(&value.to_be_bytes());
     }
 }
 
 fn read_verify(b: &[u8]) -> VerifyConnect {
     VerifyConnect {
-        outgoing_peer_id: u16::from_le_bytes([b[0], b[1]]),
+        outgoing_peer_id: u16::from_be_bytes([b[0], b[1]]),
         incoming_session_id: b[2],
         outgoing_session_id: b[3],
-        mtu: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
-        window_size: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
-        channel_count: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
-        incoming_bandwidth: u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
-        outgoing_bandwidth: u32::from_le_bytes([b[20], b[21], b[22], b[23]]),
-        packet_throttle_interval: u32::from_le_bytes([b[24], b[25], b[26], b[27]]),
-        packet_throttle_acceleration: u32::from_le_bytes([b[28], b[29], b[30], b[31]]),
-        packet_throttle_deceleration: u32::from_le_bytes([b[32], b[33], b[34], b[35]]),
-        connect_id: u32::from_le_bytes([b[36], b[37], b[38], b[39]]),
+        mtu: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+        window_size: u32::from_be_bytes([b[8], b[9], b[10], b[11]]),
+        channel_count: u32::from_be_bytes([b[12], b[13], b[14], b[15]]),
+        incoming_bandwidth: u32::from_be_bytes([b[16], b[17], b[18], b[19]]),
+        outgoing_bandwidth: u32::from_be_bytes([b[20], b[21], b[22], b[23]]),
+        packet_throttle_interval: u32::from_be_bytes([b[24], b[25], b[26], b[27]]),
+        packet_throttle_acceleration: u32::from_be_bytes([b[28], b[29], b[30], b[31]]),
+        packet_throttle_deceleration: u32::from_be_bytes([b[32], b[33], b[34], b[35]]),
+        connect_id: u32::from_be_bytes([b[36], b[37], b[38], b[39]]),
     }
 }
 
 fn write_verify(out: &mut Vec<u8>, c: &VerifyConnect) {
-    out.extend_from_slice(&c.outgoing_peer_id.to_le_bytes());
+    out.extend_from_slice(&c.outgoing_peer_id.to_be_bytes());
     out.push(c.incoming_session_id);
     out.push(c.outgoing_session_id);
     for value in [
@@ -524,7 +526,7 @@ fn write_verify(out: &mut Vec<u8>, c: &VerifyConnect) {
         c.packet_throttle_deceleration,
         c.connect_id,
     ] {
-        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_slice(&value.to_be_bytes());
     }
 }
 
@@ -567,6 +569,73 @@ mod tests {
         assert_eq!(parsed.session_id, 2);
         assert_eq!(parsed.sent_time, Some(1234));
         assert!(parsed.compressed);
+    }
+
+    #[test]
+    fn connect_datagram_uses_network_byte_order() {
+        // Byte layout captured from a stock libenet (`pyenet`) client, which
+        // is what piqueserver speaks. This pins the big-endian encoding that a
+        // little-endian implementation would silently get wrong.
+        let connect = Connect {
+            outgoing_peer_id: 0x0000,
+            incoming_session_id: 0xff,
+            outgoing_session_id: 0xff,
+            mtu: 1400,
+            window_size: 65536,
+            channel_count: 1,
+            incoming_bandwidth: 0,
+            outgoing_bandwidth: 0,
+            packet_throttle_interval: 5000,
+            packet_throttle_acceleration: 2,
+            packet_throttle_deceleration: 2,
+            connect_id: 0x2b6f_9b8d,
+            data: 3,
+        };
+        let datagram = Datagram {
+            header: ProtocolHeader {
+                peer_id: MAXIMUM_PEER_ID,
+                session_id: 0,
+                sent_time: Some(0),
+                compressed: false,
+            },
+            commands: vec![DatagramCommand {
+                command: Command::Connect {
+                    header: CommandHeader {
+                        command: CommandNumber::Connect as u8 | COMMAND_FLAG_ACKNOWLEDGE,
+                        channel_id: 0xff,
+                        reliable_sequence_number: 1,
+                    },
+                    connect,
+                },
+                payload: Vec::new(),
+            }],
+        };
+        let wire = datagram.write(0);
+        assert_eq!(wire.len(), 52);
+        assert_eq!(&wire[0..2], &[0x8f, 0xff]); // peerID | SENT_TIME
+        assert_eq!(&wire[2..4], &[0x00, 0x00]); // sentTime
+        assert_eq!(&wire[4..8], &[0x82, 0xff, 0x00, 0x01]); // CONNECT|ACK, ch 0xFF, seq 1
+        assert_eq!(&wire[8..10], &[0x00, 0x00]); // outgoingPeerID
+        assert_eq!(&wire[10..12], &[0xff, 0xff]); // sessions
+        assert_eq!(&wire[12..16], &[0x00, 0x00, 0x05, 0x78]); // mtu 1400
+        assert_eq!(&wire[16..20], &[0x00, 0x01, 0x00, 0x00]); // window 65536
+        assert_eq!(&wire[20..24], &[0x00, 0x00, 0x00, 0x01]); // channels
+        assert_eq!(&wire[32..36], &[0x00, 0x00, 0x13, 0x88]); // throttle 5000
+        assert_eq!(&wire[44..48], &[0x2b, 0x6f, 0x9b, 0x8d]); // connectID
+        assert_eq!(&wire[48..52], &[0x00, 0x00, 0x00, 0x03]); // data 3
+
+        let parsed = Datagram::parse(&wire).unwrap();
+        match &parsed.commands[0].command {
+            Command::Connect { connect, .. } => {
+                assert_eq!(connect.mtu, 1400);
+                assert_eq!(connect.window_size, 65536);
+                assert_eq!(connect.channel_count, 1);
+                assert_eq!(connect.packet_throttle_interval, 5000);
+                assert_eq!(connect.connect_id, 0x2b6f_9b8d);
+                assert_eq!(connect.data, 3);
+            }
+            other => panic!("expected CONNECT, got {other:?}"),
+        }
     }
 
     #[test]

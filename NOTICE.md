@@ -1,8 +1,8 @@
 OpenSpades Rust port
 ====================
 
-This is an independent Rust port of OpenSpades, a compatible client of
-Ace of Spades 0.75.
+This is a Rust port derived from the source code of OpenSpades (the C++
+client) and piqueserver (the Python Ace of Spades 0.75 server).
 
 Original OpenSpades: Copyright (c) 2013 yvt and contributors.
 Ace of Spades 0.75 / pysnip: Copyright (c) Ben Aksoy, Mathias Kaerlev and
@@ -23,10 +23,14 @@ CC-BY-SA) and compatible with the GPL.
 
 Server reference
 ----------------
-The Rust server in src/server is a behavioral reimplementation of
-piqueserver (https://github.com/piqueserver/piqueserver), Copyright the
-piqueserver contributors, licensed GPL-3.0. No Python code is included or
-executed by the game.
+The Rust server in src/server is a port derived from piqueserver
+(https://github.com/piqueserver/piqueserver), Copyright the piqueserver
+contributors, licensed GPL-3.0. No Python code is included or executed by
+the game.
+
+Because piqueserver is GPL-3.0, the combined port is distributed under
+GPL-3.0. Parts derived from OpenSpades remain available under
+GPL-3.0-or-later; the combined distribution is GPL-3.0.
 
 ENet reference
 --------------

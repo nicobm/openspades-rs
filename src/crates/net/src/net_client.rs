@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use osp_client::physics::{BlockActionType, HitType, WeaponType};
 use osp_client::{GameMapLoader, GameProperties, Grenade, Player, PlayerInput, WeaponInput, World};
@@ -154,7 +154,17 @@ impl NetClient {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         socket.connect(remote)?;
 
-        let mut enet = EnetClient::new(0, 1, DEFAULT_MTU).with_connect_id(protocol as u32);
+        // ENet uses a random/unique connect ID and carries the protocol
+        // version in the CONNECT command's `data` field. pyspades/piqueserver
+        // compares `peer.eventData` against its `GAME_VERSION` (3 for 0.75,
+        // 4 for 0.76) and kicks the peer on a mismatch.
+        let connect_id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| (elapsed.as_nanos() as u32) | 1)
+            .unwrap_or(0x1234_5678);
+        let mut enet = EnetClient::new(0, 1, DEFAULT_MTU)
+            .with_connect_id(connect_id)
+            .with_connect_data(protocol as u32);
         let initial = enet.connect();
 
         self.protocol = protocol;
@@ -1139,7 +1149,9 @@ mod tests {
         match &datagram.commands[0].command {
             Command::Connect { connect, .. } => {
                 assert_eq!(connect.channel_count, 1);
-                assert_eq!(connect.connect_id, ProtocolVersion::V075 as u32);
+                // pyspades reads the protocol version from ENet's `data`.
+                assert_eq!(connect.data, ProtocolVersion::V075 as u32);
+                assert_ne!(connect.connect_id, 0);
             }
             other => panic!("expected CONNECT, got {other:?}"),
         }

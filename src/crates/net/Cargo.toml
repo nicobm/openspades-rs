@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Ace of Spades 0.75 protocol codec for the OpenSpades Rust port"
-license = "GPL-3.0-or-later"
+license = "GPL-3.0-only"
 
 [dependencies]
 osp-core = { path = "../core" }
