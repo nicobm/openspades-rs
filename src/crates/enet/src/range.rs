@@ -23,12 +23,9 @@
 //! for every outgoing and incoming datagram.
 //!
 //! The tests cover round trips of empty, small, repetitive and pseudo-random
-//! buffers. Byte-for-byte compatibility with the C implementation is expected
-//! because the state machine is ported instruction for instruction, but the
-//! repository test suite does not link or run the C reference (no C/C++ is
-//! allowed in the build). A vector produced by the reference implementation
-//! would be the final confirmation; see the crate notes at the end of this
-//! file.
+//! buffers. The suite also pins two compressed vectors produced by the C
+//! reference implementation, so byte compatibility is checked without linking
+//! C/C++ into the build.
 
 const RANGE_CODER_TOP: u32 = 1 << 24;
 const RANGE_CODER_BOTTOM: u32 = 1 << 16;

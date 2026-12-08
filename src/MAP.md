@@ -77,8 +77,8 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Packet codec (AoS 0.75/0.76) | `osp-net::protocol` / `client` | done | client builders, CP437/UTF-8, exact layout |
 | ENet protocol structs | `osp-enet::protocol` | done | header, commands, connect/verify, fragments, datagrams |
-| ENet range coder | `osp-enet` | open | adaptive PPM coder |
-| ENet state machine | `osp-enet` | open | reliability, ACKs, channels |
+| ENet range coder | `osp-enet::range` | done | ENet-compatible PPM order-2 |
+| ENet client | `osp-enet::client` | done | handshake, reliability, ACKs, fragments, compression |
 | Server packet decoder | `osp-net::server` | done | WorldUpdate, StateData CTF/TC, chat, kills, map, handshake |
 | Apply packets to `World` | `osp-net::apply` | done | spawns, transforms, blocks, modes, kills, intel |
 | Mumble link | `osp-client` | open | optional |
