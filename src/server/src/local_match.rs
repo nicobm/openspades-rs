@@ -1,0 +1,141 @@
+//! Local match: authoritative server plus the client-side world it drives.
+//!
+//! No sockets are involved. The app feeds the local player's input into the
+//! server, advances the server, applies its `ServerPacket` snapshots to the
+//! client `WorldSync`, and renders the client world.
+
+use osp_client::{GameMap, PlayerInput, WeaponInput, World};
+use osp_core::error::CoreResult;
+use osp_net::WorldSync;
+
+use crate::LocalServer;
+
+pub struct LocalMatch {
+    server: LocalServer,
+    client: WorldSync,
+    local_player_id: i32,
+}
+
+impl LocalMatch {
+    /// Creates a procedural match with one human player and four bots.
+    pub fn new() -> CoreResult<Self> {
+        Self::new_with_maps(GameMap::procedural(), GameMap::procedural(), 4)
+    }
+
+    /// Creates a match with explicit maps (useful for tests) and bot count.
+    pub fn new_with_maps(
+        server_map: GameMap,
+        client_map: GameMap,
+        bot_count: usize,
+    ) -> CoreResult<Self> {
+        let mut server = LocalServer::new(server_map);
+        let local_player_id = server.spawn_player(0, osp_client::WeaponType::Rifle, "Player")?;
+        server.spawn_default_bots(bot_count)?;
+
+        let mut client_world = World::new(server.world().game_properties().clone());
+        client_world.set_map(Some(client_map));
+        let mut client = WorldSync::new(client_world);
+        for packet in server.initial_packets() {
+            client.apply(packet)?;
+        }
+        sync_local_player(&server, &mut client, local_player_id);
+
+        Ok(Self {
+            server,
+            client,
+            local_player_id,
+        })
+    }
+
+    pub fn server(&self) -> &LocalServer {
+        &self.server
+    }
+
+    pub fn server_mut(&mut self) -> &mut LocalServer {
+        &mut self.server
+    }
+
+    pub fn client_world(&self) -> &World {
+        &self.client.world
+    }
+
+    pub fn client_world_mut(&mut self) -> &mut World {
+        &mut self.client.world
+    }
+
+    pub fn local_player_id(&self) -> i32 {
+        self.local_player_id
+    }
+
+    /// Sends the local player's input to the authoritative server.
+    pub fn set_input(
+        &mut self,
+        input: PlayerInput,
+        weapon_input: WeaponInput,
+    ) -> CoreResult<()> {
+        self.server
+            .set_player_input(self.local_player_id, input, weapon_input)
+    }
+
+    /// Advances the server and applies its snapshots to the client.
+    pub fn advance(&mut self, dt: f32) -> CoreResult<()> {
+        self.server.advance(dt)?;
+        for packet in self.server.snapshot() {
+            self.client.apply(packet)?;
+        }
+        sync_local_player(&self.server, &mut self.client, self.local_player_id);
+        Ok(())
+    }
+
+    pub fn local_player_position(&self) -> Option<osp_core::math::Vector3> {
+        self.client
+            .world
+            .get_player(self.local_player_id as usize)
+            .map(|player| player.position())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_match_moves_the_human_player() {
+        let mut game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 2).unwrap();
+        let before = game.local_player_position().unwrap();
+        game.set_input(
+            PlayerInput {
+                move_forward: true,
+                sprint: true,
+                ..Default::default()
+            },
+            WeaponInput::default(),
+        )
+        .unwrap();
+        game.advance(1.0).unwrap();
+        let after = game.local_player_position().unwrap();
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn local_match_has_bots_on_the_client() {
+        let game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 3).unwrap();
+        assert_eq!(game.server().num_bots(), 3);
+        for id in 1..=3 {
+            assert!(game.client_world().get_player(id).is_some());
+        }
+        assert!(game.client_world().get_player(0).is_some());
+    }
+}
+
+fn sync_local_player(server: &LocalServer, client: &mut WorldSync, local_player_id: i32) {
+    let Some(source) = server.world().get_player(local_player_id as usize) else {
+        return;
+    };
+    let position = source.position();
+    let front = source.front();
+    client.world.with_local_player_mut(|player, _world| {
+        player.set_position(position);
+        player.set_orientation(front);
+    });
+}

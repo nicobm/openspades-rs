@@ -19,6 +19,9 @@ pub mod bots;
 
 use bots::{Bot, BOT_NAMES};
 
+mod local_match;
+pub use local_match::LocalMatch;
+
 pub struct LocalServer {
     world: World,
     bots: Vec<Bot>,
@@ -157,16 +160,16 @@ impl LocalServer {
     /// Packets a client needs when it first joins.
     pub fn initial_packets(&self) -> Vec<ServerPacket> {
         let mut packets = vec![ServerPacket::StateData(self.state_data())];
-        for bot in &self.bots {
-            if let Some(player) = self.world.get_player(bot.player_id() as usize) {
+        for index in 0..self.next_player_id as usize {
+            if let Some(player) = self.world.get_player(index) {
                 packets.push(ServerPacket::CreatePlayer {
-                    player_id: bot.player_id() as u8,
+                    player_id: index as u8,
                     weapon: player.weapon_type() as u8,
                     team: player.team_id() as u8,
                     position: player.position(),
                     name: self
                         .world
-                        .player_persistent(bot.player_id() as usize)
+                        .player_persistent(index)
                         .map(|p| p.name.clone())
                         .unwrap_or_default(),
                 });
@@ -182,18 +185,17 @@ impl LocalServer {
     }
 
     fn world_update(&self) -> Vec<WorldUpdateEntry> {
-        self.bots
-            .iter()
-            .filter_map(|bot| {
-                self.world
-                    .get_player(bot.player_id() as usize)
-                    .map(|player| WorldUpdateEntry {
-                        player_id: bot.player_id() as u8,
-                        position: player.position(),
-                        front: player.front(),
-                    })
-            })
-            .collect()
+        let mut entries = Vec::new();
+        for index in 0..self.next_player_id as usize {
+            if let Some(player) = self.world.get_player(index) {
+                entries.push(WorldUpdateEntry {
+                    player_id: index as u8,
+                    position: player.position(),
+                    front: player.front(),
+                });
+            }
+        }
+        entries
     }
 
     fn state_data(&self) -> StateData {
