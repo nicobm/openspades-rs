@@ -82,6 +82,9 @@ As of the last handover update:
 - The app can now join a remote server: `--connect aos://host:port:0.75` or
   the `Connect` menu entry with an address editor, a map-download screen and
   remote input/actions. The local match remains the offline mode.
+- Team/weapon selection works from the menu and `--team`/`--weapon`; the
+  server defaults to the compact 128x128 island (`--map full` for the large
+  world). Bots aim only at visible enemies, separate, and recover when stuck.
 - The client was validated live against piqueserver 1.4.2 (0.75).
 - Damage feedback, death/limbo screen and the `Tab` scoreboard are done.
 

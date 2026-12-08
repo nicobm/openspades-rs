@@ -34,3 +34,8 @@ unit; add a rule whenever the user corrects behavior.
   with z. Gravity is `-Z`, a jump is `+Z`, and spawns sit above the terrain
   top. When porting a z-down formula from OpenSpades, flip its vertical signs
   and update its tests instead of mixing conventions.
+- Before implementing any behavior, read the matching C++ source in the
+  yvt/openspades checkout (`Sources/...`; locally at
+  `/home/vm/Proyectos/openspades`) and port its constants, order of operations
+  and edge cases to Rust. The C++ is the reference even when the Rust
+  architecture differs.
