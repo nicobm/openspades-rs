@@ -7,6 +7,7 @@
 pub mod camera;
 pub mod device;
 pub mod headless;
+pub mod models;
 pub mod overlay;
 pub mod renderer;
 pub mod terrain;
@@ -14,6 +15,10 @@ pub mod terrain;
 pub use camera::Camera;
 pub use device::Gpu;
 pub use headless::{HeadlessImage, render as render_headless};
+pub use models::{
+    ModelMesh, ModelVertex, PlayerModel, PlayerModelRenderer, WeaponKind, build_player_mesh,
+    build_player_model, build_viewmodel, team_color,
+};
 pub use overlay::OverlayRenderer;
 pub use renderer::Renderer;
 pub use terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh, build_terrain_mesh_region};

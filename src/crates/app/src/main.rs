@@ -30,6 +30,7 @@ use osp_core::bitmap::Bitmap;
 use osp_core::math::{IntVector3, Vector3};
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
+use osp_render::models::{PlayerModel, WeaponKind};
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{BitmapFont, Hud};
 
@@ -271,6 +272,20 @@ fn tool_name(tool: ToolType) -> &'static str {
     }
 }
 
+/// Maps the gameplay tool/weapon pair to the procedural model to draw.
+fn model_weapon(weapon: WeaponType, tool: ToolType) -> WeaponKind {
+    match tool {
+        ToolType::Spade => WeaponKind::Spade,
+        ToolType::Block => WeaponKind::Block,
+        ToolType::Grenade => WeaponKind::Grenade,
+        ToolType::Weapon => match weapon {
+            WeaponType::Rifle => WeaponKind::Rifle,
+            WeaponType::Smg => WeaponKind::Smg,
+            WeaponType::Shotgun => WeaponKind::Shotgun,
+        },
+    }
+}
+
 struct Graphics {
     window: Arc<Window>,
     gpu: Gpu,
@@ -457,6 +472,39 @@ impl Graphics {
 
         self.sync_camera();
         self.drain_audio();
+    }
+
+    /// All visible player models from the client world, excluding the local
+    /// player (drawn as the first-person viewmodel instead).
+    fn collect_player_models(&self) -> Vec<PlayerModel> {
+        let world = self.game.client_world();
+        let local = world.local_player_index();
+        let mut models = Vec::new();
+        for index in 0..world.num_player_slots() {
+            if Some(index) == local {
+                continue;
+            }
+            let Some(player) = world.get_player(index) else {
+                continue;
+            };
+            let position = player.position();
+            let mut model = PlayerModel::new(position, player.front(), player.team_id());
+            model.alive = player.is_alive();
+            model.crouch = player.input().crouch;
+            model.weapon = model_weapon(player.weapon_type(), player.tool());
+            // Position-derived pose: limbs swing as the player moves.
+            model.walk_phase = position.x * 1.3 + position.y * 1.1;
+            models.push(model);
+        }
+        models
+    }
+
+    /// Weapon shown in the local player's hands, when they are alive.
+    fn local_viewmodel(&self) -> Option<WeaponKind> {
+        self.game
+            .local_player()
+            .filter(|player| player.is_alive())
+            .map(|player| model_weapon(player.weapon_type(), player.tool()))
     }
 
     fn spatial(&self, player: Option<i32>) -> (f32, f32) {
@@ -754,10 +802,14 @@ impl ApplicationHandler for App {
                     graphics.last_frame = now;
                     graphics.update_world(keys, primary, secondary, dt);
                     graphics.refresh_hud();
+                    let players = graphics.collect_player_models();
+                    let viewmodel = graphics.local_viewmodel();
                     let hud_bitmap = graphics.hud_bitmap.as_ref();
-                    if let Err(err) = graphics.renderer.draw_with_overlay(
+                    if let Err(err) = graphics.renderer.draw_with_players(
                         &mut graphics.gpu,
                         &graphics.camera,
+                        &players,
+                        viewmodel,
                         hud_bitmap,
                     ) {
                         eprintln!("openspades: render error: {err}");

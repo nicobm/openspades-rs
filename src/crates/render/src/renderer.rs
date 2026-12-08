@@ -11,10 +11,10 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
 use crate::device::Gpu;
+use crate::models::{DEPTH_FORMAT, PlayerModel, PlayerModelRenderer, WeaponKind};
 use crate::overlay::OverlayRenderer;
 use crate::terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh_region};
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const CHUNK: i32 = 32;
 const CHUNKS_PER_AXIS: i32 = 512 / CHUNK;
 
@@ -40,6 +40,8 @@ pub struct Renderer {
     /// 2D HUD overlay drawn after the terrain pass. Optional: nothing is drawn
     /// unless a bitmap is supplied to [`Renderer::draw_with_overlay`].
     overlay: OverlayRenderer,
+    /// Player models and the first-person viewmodel.
+    models: PlayerModelRenderer,
 }
 
 impl Renderer {
@@ -188,6 +190,7 @@ impl Renderer {
                 a: 1.0,
             },
             overlay: OverlayRenderer::new(device, format),
+            models: PlayerModelRenderer::new(device, format),
         })
     }
 
@@ -345,6 +348,54 @@ impl Renderer {
         encoder.finish()
     }
 
+    /// Encodes the terrain, the player models, the first-person viewmodel and,
+    /// when `overlay` is given, the 2D HUD into `view`.
+    ///
+    /// Model passes load the terrain color and depth, so players are correctly
+    /// occluded by the world; the viewmodel is drawn afterwards without depth
+    /// testing so the local player always sees their gun.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_players(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+        players: &[PlayerModel],
+        viewmodel: Option<WeaponKind>,
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> wgpu::CommandBuffer {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("terrain + models + overlay frame"),
+        });
+        self.encode_terrain(device, queue, &mut encoder, view, size, camera);
+
+        let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+        if !players.is_empty() {
+            self.models.update_players(device, players);
+            let view_projection = camera.view_projection(aspect);
+            self.models.encode(
+                queue,
+                &mut encoder,
+                view,
+                &self.depth_view,
+                &view_projection,
+            );
+        }
+        if let Some(kind) = viewmodel {
+            self.models.update_viewmodel(device, kind);
+            let projection = camera.projection_matrix(aspect);
+            self.models
+                .encode_viewmodel(queue, &mut encoder, view, &projection);
+        }
+        if let Some(bitmap) = overlay {
+            self.overlay.upload(device, queue, bitmap);
+            self.overlay.encode(&mut encoder, view);
+        }
+        encoder.finish()
+    }
+
     pub fn draw(&mut self, gpu: &mut Gpu, camera: &Camera) -> Result<(), String> {
         self.draw_with_overlay(gpu, camera, None)
     }
@@ -364,6 +415,38 @@ impl Renderer {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let command =
             self.encode_with_overlay(&gpu.device, &gpu.queue, &view, gpu.size(), camera, overlay);
+        gpu.queue.submit(Some(command));
+        gpu.present(frame);
+        Ok(())
+    }
+
+    /// Draws the complete scene: terrain, player models, the local viewmodel
+    /// and the optional HUD. This is the path the interactive app uses.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_players(
+        &mut self,
+        gpu: &mut Gpu,
+        camera: &Camera,
+        players: &[PlayerModel],
+        viewmodel: Option<WeaponKind>,
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> Result<(), String> {
+        let Some(frame) = gpu.acquire()? else {
+            return Ok(());
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let command = self.encode_with_players(
+            &gpu.device,
+            &gpu.queue,
+            &view,
+            gpu.size(),
+            camera,
+            players,
+            viewmodel,
+            overlay,
+        );
         gpu.queue.submit(Some(command));
         gpu.present(frame);
         Ok(())
