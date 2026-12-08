@@ -4,26 +4,37 @@
 //! voxel terrain ([`game_map::GameMap`]), its connectivity bookkeeping
 //! ([`game_map_wrapper::GameMapWrapper`]), and the world, player, weapon and
 //! grenade simulation ([`world::World`], [`player::Player`], [`weapon::Weapon`],
-//! [`grenade::Grenade`]). Rendering and audio are separate crates; the world
-//! only publishes events and dirty chunks for them.
+//! [`grenade::Grenade`]). The short-lived local effects (corpses, tracers, gun
+//! casings, falling blocks and particles) live in [`local_entity`] and are
+//! updated as pure simulation data. Rendering and audio are separate crates;
+//! the world only publishes events and dirty chunks for them.
 
 pub mod camera_mode;
+pub mod corpse;
+pub mod falling_block;
 pub mod game_map;
 pub mod game_map_loader;
 pub mod game_map_wrapper;
 pub mod game_mode;
 pub mod game_properties;
 pub mod grenade;
+pub mod gun_casing;
 pub mod listener;
+pub mod local_entity;
 pub mod noise;
+pub mod particle;
 pub mod physics;
 pub mod player;
 pub mod scene;
+pub mod smoke;
+pub mod tracer;
 pub mod voxel_model_loader;
 pub mod weapon;
 pub mod world;
 
 pub use camera_mode::ClientCameraMode;
+pub use corpse::{Corpse, NodeType};
+pub use falling_block::FallingBlock;
 pub use game_map::{GameMap, GameMapListener, RayCastResult};
 pub use game_map_loader::GameMapLoader;
 pub use game_map_wrapper::{CellPos, GameMapWrapper};
@@ -32,11 +43,16 @@ pub use game_mode::{
 };
 pub use game_properties::GameProperties;
 pub use grenade::Grenade;
+pub use gun_casing::GunCasing;
 pub use listener::{BuildFailureReason, WorldListener};
+pub use local_entity::{LocalEntity, LocalEntityList, MapClip};
 pub use noise::{CoherentNoiseSampler1D, GradientCoherentNoiseSampler1D};
+pub use particle::{BlockHitAction, Particle, ParticleSpriteEntity};
 pub use physics::{BlockActionType, HitTag, HitType, HurtType, KillType, WeaponType};
 pub use player::{HitBoxes, Player, PlayerInput, ToolType, WeaponInput};
 pub use scene::SceneDefinition;
+pub use smoke::{SmokeSpriteEntity, SmokeType};
+pub use tracer::Tracer;
 pub use voxel_model_loader::load_voxel_model;
 pub use weapon::{Weapon, WeaponStats, stats_for};
 pub use world::{NUM_PLAYER_SLOTS, PlayerPersistent, Team, WeaponRayCastResult, World};
