@@ -36,7 +36,7 @@ Context: The user builds with a `build.py` that installs Flatpak with
 toolbox/distrobox fallbacks, like `~/Proyectos/apm3-linux/build.py`.
 
 Decision: Target Linux x86_64 first, **Wayland only**. `python3 build.py`
-builds and installs a per-user Flatpak (`jp.yvt.OpenSpades`) on the GNOME 51
+builds and installs a per-user Flatpak (`io.github.nicobm.OpenSpadesRs`) on the GNOME 51
 runtime with the freedesktop Rust SDK extension. Windows/macOS packaging comes
 later; X11 is not a target.
 

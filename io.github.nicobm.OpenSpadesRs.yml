@@ -1,4 +1,4 @@
-id: jp.yvt.OpenSpades
+id: io.github.nicobm.OpenSpadesRs
 default-branch: stable
 runtime: org.gnome.Platform
 runtime-version: '51'
@@ -32,11 +32,11 @@ modules:
     build-commands:
       - cargo build --release --locked --manifest-path rust/Cargo.toml
       - install -Dm755 rust/target/release/openspades /app/bin/openspades
-      - install -Dm644 openspades.desktop /app/share/applications/jp.yvt.OpenSpades.desktop
-      - install -Dm644 openspades.svg /app/share/icons/hicolor/scalable/apps/jp.yvt.OpenSpades.svg
-      - install -Dm644 jp.yvt.OpenSpades.appdata.xml /app/share/metainfo/jp.yvt.OpenSpades.appdata.xml
-      - install -Dm644 LICENSE /app/share/licenses/jp.yvt.OpenSpades/LICENSE
-      - install -Dm644 NOTICE /app/share/licenses/jp.yvt.OpenSpades/NOTICE
+      - install -Dm644 openspades.desktop /app/share/applications/io.github.nicobm.OpenSpadesRs.desktop
+      - install -Dm644 openspades.svg /app/share/icons/hicolor/scalable/apps/io.github.nicobm.OpenSpadesRs.svg
+      - install -Dm644 io.github.nicobm.OpenSpadesRs.appdata.xml /app/share/metainfo/io.github.nicobm.OpenSpadesRs.appdata.xml
+      - install -Dm644 LICENSE /app/share/licenses/io.github.nicobm.OpenSpadesRs/LICENSE
+      - install -Dm644 NOTICE /app/share/licenses/io.github.nicobm.OpenSpadesRs/NOTICE
     sources:
       - type: dir
         path: .flatpak-src

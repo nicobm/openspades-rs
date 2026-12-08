@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nicobm.OpenSpadesRs.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>OpenSpades RS</name>
+
+  <summary>Open-source voxel shooter, rewritten in Rust</summary>
+
+  <description>
+    <p>Independent Rust port of OpenSpades, a compatible client for Ace of
+    Spades 0.75. Fully destructible terrain, multiple game modes and
+    multiplayer against vanilla, pyspades and pysnip servers.</p>
+    <ul>
+      <li>Wayland-first, with a Vulkan renderer and an OpenGL fallback</li>
+      <li>Procedural world and synthesized audio: no bundled assets</li>
+      <li>No C/C++ or assembly in the game</li>
+      <li>Licensed GPL-3.0-or-later</li>
+    </ul>
+  </description>
+
+  <categories>
+    <category>Game</category>
+    <category>ActionGame</category>
+  </categories>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-cartoon">intense</content_attribute>
+    <content_attribute id="violence-bloodshed">mild</content_attribute>
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+
+  <launchable type="desktop-id">io.github.nicobm.OpenSpadesRs.desktop</launchable>
+
+  <url type="homepage">https://github.com/nicobm/openspades-rs</url>
+  <url type="bugtracker">https://github.com/nicobm/openspades-rs/issues</url>
+</component>

@@ -12,7 +12,7 @@ The script:
   3. stages the Rust workspace and the game resources;
   4. runs flatpak-builder and installs the app per-user from a local remote.
 
-The Flatpak is the whole game: `flatpak run jp.yvt.OpenSpades` starts the
+The Flatpak is the whole game: `flatpak run io.github.nicobm.OpenSpadesRs` starts the
 client. The launcher and the game live in the same binary.
 
 By default it prints one short line per finished phase (1/6 ... 6/6); the
@@ -45,7 +45,7 @@ import sys
 import time
 from pathlib import Path
 
-APP_ID = "jp.yvt.OpenSpades"
+APP_ID = "io.github.nicobm.OpenSpadesRs"
 MANIFEST = f"{APP_ID}.yml"
 # Build-time endpoint only: the Flathub repository, used to install the
 # runtime/SDK at build time.
@@ -660,7 +660,7 @@ def prepare_source() -> None:
     for name in (
         "openspades.desktop",
         "openspades.svg",
-        "jp.yvt.OpenSpades.appdata.xml",
+        "io.github.nicobm.OpenSpadesRs.appdata.xml",
         "LICENSE",
         "NOTICE",
     ):
