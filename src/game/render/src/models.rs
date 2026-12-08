@@ -54,9 +54,9 @@ impl ModelMesh {
     }
 }
 
-/// Body boxes per player: two legs, torso, two arms and the head. The held
-/// weapon adds one or two more boxes (see [`push_held_weapon`]).
-pub const BODY_BOXES: usize = 6;
+/// Body boxes per player: two legs, torso, two arms, the head and two eyes.
+/// The held weapon adds one or two more boxes (see [`push_held_weapon`]).
+pub const BODY_BOXES: usize = 8;
 pub const VERTICES_PER_BOX: usize = 24;
 pub const INDICES_PER_BOX: usize = 36;
 
@@ -465,6 +465,19 @@ fn push_player_into(mesh: &mut ModelMesh, model: &PlayerModel) {
         [0.16, 0.16, head_top],
         HEAD_COLOR,
     );
+
+    // Two dark eyes on the face (local +Y is the facing direction), so the
+    // procedural player reads as a character from the front.
+    const EYE_COLOR: [f32; 3] = [0.03, 0.03, 0.04];
+    for x in [-0.07, 0.07] {
+        push_box(
+            mesh,
+            &body,
+            [x - 0.032, 0.158, head_bottom + 0.17],
+            [x + 0.032, 0.168, head_bottom + 0.24],
+            EYE_COLOR,
+        );
+    }
 
     // Weapon in front of the torso (living players only).
     if model.alive {
@@ -1183,6 +1196,29 @@ mod tests {
         let limit = mesh.vertices.len() as u32;
         assert!(mesh.indices.iter().all(|index| *index < limit));
         assert_eq!(mesh.indices.len(), boxes * INDICES_PER_BOX);
+    }
+
+    #[test]
+    fn player_has_two_dark_eyes_on_the_face() {
+        let model = PlayerModel {
+            position: Vector3::zero(),
+            front: Vector3::make(1.0, 0.0, 0.0),
+            team_id: 0,
+            alive: true,
+            crouch: false,
+            weapon: WeaponKind::Rifle,
+            walk_phase: 0.0,
+        };
+        let mesh = build_player_model(&model);
+        let dark = mesh
+            .vertices
+            .iter()
+            .filter(|v| v.color[0] < 0.05 && v.color[1] < 0.05 && v.color[2] < 0.06)
+            .count();
+        assert!(
+            dark >= 2 * VERTICES_PER_BOX,
+            "expected two eye boxes, found {dark} dark vertices"
+        );
     }
 
     #[test]
