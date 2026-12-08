@@ -113,6 +113,41 @@ impl LocalMatch {
         Ok(())
     }
 
+    pub fn local_player(&self) -> Option<&osp_client::Player> {
+        self.server
+            .world()
+            .get_player(self.local_player_id as usize)
+    }
+
+    pub fn local_eye(&self) -> Option<osp_core::math::Vector3> {
+        self.local_player().map(|player| player.eye())
+    }
+
+    pub fn local_front(&self) -> Option<osp_core::math::Vector3> {
+        self.local_player().map(|player| player.front())
+    }
+
+    pub fn local_health(&self) -> Option<i32> {
+        self.local_player().map(|player| player.health())
+    }
+
+    pub fn local_ammo(&self) -> Option<(i32, i32)> {
+        self.local_player()
+            .map(|player| (player.weapon().get_ammo(), player.weapon().get_stock()))
+    }
+
+    pub fn local_blocks(&self) -> Option<i32> {
+        self.local_player().map(|player| player.num_blocks())
+    }
+
+    pub fn local_grenades(&self) -> Option<i32> {
+        self.local_player().map(|player| player.num_grenades())
+    }
+
+    pub fn local_tool(&self) -> Option<osp_client::ToolType> {
+        self.local_player().map(|player| player.tool())
+    }
+
     pub fn local_player_position(&self) -> Option<osp_core::math::Vector3> {
         self.client
             .world
@@ -168,6 +203,18 @@ mod tests {
             .unwrap();
         assert_eq!(player.tool(), osp_client::ToolType::Block);
         game.reload().unwrap();
+    }
+
+    #[test]
+    fn local_player_accessors_report_server_state() {
+        let game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 1).unwrap();
+        assert!(game.local_eye().is_some());
+        assert!(game.local_front().is_some());
+        assert_eq!(game.local_health(), Some(100));
+        assert!(game.local_ammo().is_some());
+        assert!(game.local_blocks().is_some());
+        assert!(game.local_grenades().is_some());
+        assert!(game.local_tool().is_some());
     }
 
     #[test]
