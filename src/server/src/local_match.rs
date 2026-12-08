@@ -118,6 +118,20 @@ mod tests {
     }
 
     #[test]
+    fn local_match_runs_for_several_seconds() {
+        let mut game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 4).unwrap();
+        for _ in 0..300 {
+            game.advance(1.0 / 60.0).unwrap();
+        }
+        for id in 0..=4 {
+            let player = game.client_world().get_player(id).unwrap();
+            assert!(player.position().x.is_finite());
+            assert!(player.position().y.is_finite());
+            assert!(player.position().z.is_finite());
+        }
+    }
+
+    #[test]
     fn local_match_has_bots_on_the_client() {
         let game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 3).unwrap();
         assert_eq!(game.server().num_bots(), 3);
