@@ -387,6 +387,11 @@ the port free.
 No assets from the original are included; the procedural world is generated
 in code. Any future assets must be free-culture and GPL-compatible.
 
+OpenSpades' release audio files carry an exception that forbids modifying or
+redistributing them separately. This port does not use them: every sound is
+synthesized at run time by `osp-audio`, and no pak, audio file, map, texture or
+model from OpenSpades is copied, modified or redistributed. See `NOTICE.md`.
+
 ## 14. Links
 
 - Official website: <https://openspades.yvt.jp>

@@ -21,6 +21,20 @@ models, sounds or localization catalogs. The world is generated procedurally
 by Rust code. Any future assets must be free-culture (for example CC0 or
 CC-BY-SA) and compatible with the GPL.
 
+Audio and the OpenSpades license exception
+------------------------------------------
+OpenSpades' distribution grants an exception for the audio files shipped with
+its official releases (they may not be modified or redistributed separately)
+and places other contents of its "pak" files that are not in the git
+repository into the public domain.
+
+This port uses neither. Every sound is generated at run time by the Rust code
+in `src/game/audio` (`osp-audio::synth` and the mixer); no OpenSpades audio
+file, pak archive, sample, map, texture or model is copied, modified or
+redistributed. The release-audio exception therefore does not apply to this
+project, and its synthesized sounds are original works distributed under the
+project's GPL-3.0 license.
+
 Server reference
 ----------------
 The Rust server in src/server is a port derived from piqueserver
