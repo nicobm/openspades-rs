@@ -66,7 +66,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Player | `osp-client::player` | done | movement, collision, tools, hit boxes, animation state |
 | Weapon / grenades | `osp-client::weapon` / `grenade` | done | timing, ammo, reload, recoil, spread, fuse, bounce |
 | Local entities | `osp-client` | done | corpses, tracers, casings, falling blocks, particles, smoke |
-| Game modes (CTF/TC) | `osp-client::game_mode` | partial | `BasicGameMode`; CTF/TC rules open |
+| Game modes (CTF/TC) | `osp-server::rules` | done | captures, territory progress, rounds, respawn |
 
 ### Wave 3 — networking
 
@@ -90,7 +90,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
 | Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
-| Workspace tests | all crates | 308 passing | `cargo test --workspace -j1` |
+| Workspace tests | all crates | 316 passing | `cargo test --workspace -j1` |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |
 | Map renderer / chunks | `osp-render::terrain` | partial | one-shot voxel mesh; chunk streaming open |
