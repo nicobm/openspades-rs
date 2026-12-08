@@ -67,21 +67,17 @@ rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
 
 As of the last handover update:
 
-- **353 tests passing** with `cargo test --workspace -j1`, no warnings.
+- **362 tests passing** with `cargo test --workspace -j1`, no warnings.
 - Single-player local match with bots, CTF/TC rules, captures, rounds,
   respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
   block cursor, effects, sky, water and 3D audio.
 - Networking code (AoS + ENet + NetClient) is implemented but the app uses the
   in-process local server; no real server testing is planned.
-- Damage/death/limbo and the scoreboard are the next integration step
-  (a subagent may have completed it; check `git log` and `src/crates/ui`).
+- Damage feedback, death/limbo screen and the `Tab` scoreboard are done.
 
 ## What to do next, in order
 
-1. **Finish damage/death/limbo/scoreboard integration** if not already in
-   `main`: hurt ring, hit marker, death screen with respawn countdown, `Tab`
-   scoreboard. Keep it inside `osp-ui` + `osp-app`.
-2. **Local match polish**:
+1. **Local match polish**:
    - per-weapon procedural models and muzzle flash,
    - map objects/intel/checkpoint visuals,
    - team/class selection and capture notifications,
