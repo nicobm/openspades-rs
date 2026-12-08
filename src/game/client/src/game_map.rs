@@ -539,31 +539,37 @@ impl GameMap {
         let h = DEFAULT_HEIGHT as i32;
         let d = DEFAULT_DEPTH as i32;
         let mut buffer = Vec::with_capacity(10 * 1024 * 1024);
+        // VOXLAP stores z with 0 at the sky; the game world is z-up. Serialize
+        // through a flipped view so the client and piqueserver see the same map.
+        let zf = |z: i32| d - 1 - z;
+        let solid = |x: i32, y: i32, z: i32| self.is_solid(x, y, zf(z));
+        let surface = |x: i32, y: i32, z: i32| self.is_surface(x, y, zf(z));
+        let color = |x: i32, y: i32, z: i32| self.get_color(x, y, zf(z));
 
         for y in 0..h {
             for x in 0..w {
                 let mut k = 0i32;
                 while k < d {
                     let air_start = k;
-                    while k < d && !self.is_solid(x, y, k) {
+                    while k < d && !solid(x, y, k) {
                         k += 1;
                     }
                     let top_colors_start = k;
-                    while k < d && self.is_surface(x, y, k) {
+                    while k < d && surface(x, y, k) {
                         k += 1;
                     }
                     let top_colors_end = k;
-                    while k < d && self.is_solid(x, y, k) && !self.is_surface(x, y, k) {
+                    while k < d && solid(x, y, k) && !surface(x, y, k) {
                         k += 1;
                     }
                     let bottom_colors_start = k;
 
                     let mut z = k;
-                    while z < d && self.is_surface(x, y, z) {
+                    while z < d && surface(x, y, z) {
                         z += 1;
                     }
                     if z != d {
-                        while self.is_surface(x, y, k) {
+                        while surface(x, y, k) {
                             k += 1;
                         }
                     }
@@ -583,10 +589,10 @@ impl GameMap {
                     buffer.push(air_start as u8);
 
                     for z in 0..top_colors_len {
-                        write_color(&mut buffer, self.get_color(x, y, top_colors_start + z));
+                        write_color(&mut buffer, color(x, y, top_colors_start + z));
                     }
                     for z in 0..bottom_colors_len {
-                        write_color(&mut buffer, self.get_color(x, y, bottom_colors_start + z));
+                        write_color(&mut buffer, color(x, y, bottom_colors_start + z));
                     }
                 }
             }
@@ -612,6 +618,8 @@ impl GameMap {
     ) -> CoreResult<Self> {
         let mut map = GameMap::new();
         let mut pos = 0usize;
+        let d = DEFAULT_DEPTH as i32;
+        let zf = |z: i32| d - 1 - z;
 
         if let Some(cb) = on_progress.as_mut() {
             cb(0);
@@ -629,21 +637,21 @@ impl GameMap {
                     let top_end = read_i8(data, pos + 2)?;
 
                     for i in z..top_start {
-                        map.set(x, y, i, false, 0, true);
+                        map.set(x, y, zf(i), false, 0, true);
                     }
 
                     let mut color_offset = pos + 4;
                     z = top_start;
                     while z <= top_end {
                         let col = swap_color(read_u32(data, color_offset)?);
-                        map.set(x, y, z, true, col, true);
+                        map.set(x, y, zf(z), true, col, true);
                         color_offset += 4;
                         z += 1;
                     }
 
                     if top_end == 62 {
-                        let col = map.get_color(x, y, 62);
-                        map.set(x, y, 63, true, col, true);
+                        let col = map.get_color(x, y, zf(62));
+                        map.set(x, y, zf(63), true, col, true);
                     }
 
                     let len_bottom = top_end - top_start + 1;
@@ -660,12 +668,12 @@ impl GameMap {
                     let bottom_start = bottom_end - len_top;
                     for z in bottom_start..bottom_end {
                         let col = swap_color(read_u32(data, color_offset)?);
-                        map.set(x, y, z, true, col, true);
+                        map.set(x, y, zf(z), true, col, true);
                         color_offset += 4;
                     }
                     if bottom_end == 63 {
-                        let col = map.get_color(x, y, 62);
-                        map.set(x, y, 63, true, col, true);
+                        let col = map.get_color(x, y, zf(62));
+                        map.set(x, y, zf(63), true, col, true);
                     }
                 }
 

@@ -133,6 +133,33 @@ mod tests {
     }
 
     #[test]
+    fn preserves_z_up_terrain_through_vxl() {
+        let mut map = GameMap::new();
+        // A column raised above the base ground layer, like procedural hills.
+        for z in 0..=6 {
+            map.set(10, 10, z, true, 0x64_00ff00, true);
+        }
+        let mut raw = Vec::new();
+        map.save(&mut raw).unwrap();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut loader = GameMapLoader::new();
+        for chunk in compressed.chunks(97) {
+            loader.add_raw_chunk(chunk).unwrap();
+        }
+        loader.mark_eof();
+        loader.wait_complete();
+        let loaded = loader.take_game_map().unwrap();
+
+        for z in 0..=6 {
+            assert!(loaded.is_solid(10, 10, z), "lost terrain at z={z}");
+        }
+        assert!(!loaded.is_solid(10, 10, 7));
+    }
+
+    #[test]
     fn decodes_in_chunks() {
         let data = compressed_map();
         let mut loader = GameMapLoader::new();
