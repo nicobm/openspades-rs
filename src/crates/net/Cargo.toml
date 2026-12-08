@@ -9,3 +9,4 @@ license = "GPL-3.0-or-later"
 [dependencies]
 osp-core = { path = "../core" }
 osp-client = { path = "../client" }
+osp-enet = { path = "../enet" }
