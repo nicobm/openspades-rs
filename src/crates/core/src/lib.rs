@@ -16,6 +16,7 @@ pub mod i18n;
 pub mod math;
 pub mod server_address;
 pub mod settings;
+pub mod settingset;
 pub mod stream;
 pub mod stopwatch;
 pub mod strings;
