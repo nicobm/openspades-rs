@@ -27,3 +27,6 @@ unit; add a rule whenever the user corrects behavior.
 - Use Rust edition 2024 and the latest stable crate versions; avoid beta crates.
 - SDL3 must not be used: it is C and breaks the pure-Rust requirement.
 - The game binary must not link C/C++ libraries; system GPU/audio drivers are allowed at run time only.
+- With Z up and forward `f`, the right axis is `f × up`. `Player::right`,
+  `Camera::right` and the audio listener's right must all use that basis;
+  otherwise A/D strafing, mouse X and stereo panning come out inverted.

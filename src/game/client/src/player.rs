@@ -263,7 +263,10 @@ impl Player {
     }
 
     pub fn right(&self) -> Vector3 {
-        -Vector3::cross(Vector3::make(0.0, 0.0, -1.0), self.front_2d()).normalize()
+        // Right-handed basis with Z up: right = forward × up. This matches
+        // `osp_render::Camera::right`, so strafing and mouse look agree with
+        // what is drawn on screen.
+        Vector3::cross(self.front_2d(), Vector3::make(0.0, 0.0, 1.0)).normalize()
     }
 
     pub fn left(&self) -> Vector3 {
@@ -1732,6 +1735,34 @@ mod tests {
         .unwrap();
         player.set_position(position);
         player
+    }
+
+    #[test]
+    fn right_and_up_match_the_renderer_basis() {
+        let world = world_with_map();
+        let mut player = make_player(&world, Vector3::make(10.5, 10.5, 0.0));
+
+        // Facing +X with Z up: right is -Y and up is +Z.
+        player.set_orientation(Vector3::make(1.0, 0.0, 0.0));
+        let right = player.right();
+        let up = player.up();
+        assert!(right.x.abs() < 1e-5 && (right.y + 1.0).abs() < 1e-5 && right.z.abs() < 1e-5);
+        assert!(up.x.abs() < 1e-5 && up.y.abs() < 1e-5 && (up.z - 1.0).abs() < 1e-5);
+
+        // Facing +Y: right is +X.
+        player.set_orientation(Vector3::make(0.0, 1.0, 0.0));
+        let right = player.right();
+        assert!((right.x - 1.0).abs() < 1e-5 && right.y.abs() < 1e-5 && right.z.abs() < 1e-5);
+    }
+
+    #[test]
+    fn strafing_left_moves_to_the_screen_left() {
+        let world = world_with_map();
+        let mut player = make_player(&world, Vector3::make(10.5, 10.5, 0.0));
+        player.set_orientation(Vector3::make(1.0, 0.0, 0.0));
+        // Facing +X, screen-left is +Y.
+        assert!(player.left().y > 0.9);
+        assert!(player.right().y < -0.9);
     }
 
     #[test]

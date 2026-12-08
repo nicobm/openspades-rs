@@ -43,9 +43,10 @@ impl Listener {
         }
     }
 
-    /// The listener's right axis: `up × forward`, the same convention as
-    /// `osp_client::Player::right`. Returns `None` when the head is looking
-    /// straight along `up`, where "right" is undefined.
+    /// The listener's right axis: `forward × up`, the same convention as
+    /// `osp_client::Player::right` and `osp_render::Camera::right`. Returns
+    /// `None` when the head is looking straight along `up`, where "right" is
+    /// undefined.
     pub fn right(&self) -> Option<Vector3> {
         right_axis(self.forward, self.up)
     }
@@ -162,12 +163,12 @@ fn finite(v: Vector3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
 
-/// `up × forward`, normalized, or `None` for degenerate/non-finite input.
+/// `forward × up`, normalized, or `None` for degenerate/non-finite input.
 fn right_axis(forward: Vector3, up: Vector3) -> Option<Vector3> {
     if !finite(forward) || !finite(up) {
         return None;
     }
-    let right = Vector3::cross(up, forward);
+    let right = Vector3::cross(forward, up);
     let length = right.length();
     if !length.is_finite() || length <= PAN_EPSILON {
         return None;
@@ -211,8 +212,9 @@ mod tests {
 
     #[test]
     fn left_and_right_pan_to_opposite_sides() {
-        let left = spatialize(&listener(), Vector3::make(0.0, -10.0, 0.0), 100.0, 1.0);
-        let right = spatialize(&listener(), Vector3::make(0.0, 10.0, 0.0), 100.0, 1.0);
+        // Facing +X with Z up, screen-left is +Y and screen-right is -Y.
+        let left = spatialize(&listener(), Vector3::make(0.0, 10.0, 0.0), 100.0, 1.0);
+        let right = spatialize(&listener(), Vector3::make(0.0, -10.0, 0.0), 100.0, 1.0);
         assert!((left.pan + 1.0).abs() < 1e-4, "left pan was {}", left.pan);
         assert!(
             (right.pan - 1.0).abs() < 1e-4,

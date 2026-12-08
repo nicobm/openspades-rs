@@ -133,6 +133,24 @@ mod tests {
     }
 
     #[test]
+    fn right_is_forward_cross_up() {
+        let up = Vector3::make(0.0, 0.0, 1.0);
+        for yaw in [0.0, 0.7, 2.0, -1.3] {
+            let camera = Camera {
+                yaw,
+                pitch: 0.0,
+                ..Default::default()
+            };
+            let expected = Vector3::cross(camera.forward(), up).normalize();
+            let right = camera.right().normalize();
+            let dx = right.x - expected.x;
+            let dy = right.y - expected.y;
+            let dz = right.z - expected.z;
+            assert!((dx * dx + dy * dy + dz * dz).sqrt() < 1e-5, "yaw {yaw}");
+        }
+    }
+
+    #[test]
     fn view_moves_eye_to_origin() {
         let camera = Camera::default();
         let view = camera.view_matrix();

@@ -2635,8 +2635,8 @@ impl ApplicationHandler for App {
                     && graphics.ui_mode == UiMode::Game
                     && graphics.cursor_grabbed
                 {
-                    // Mouse X turns right; mouse Y turns down (winit Y is down).
-                    graphics.turn_local_player(delta.0 as f32 * 0.0025, -(delta.1 as f32) * 0.0025);
+                    let (longitude, latitude) = mouse_look_delta(delta.0, delta.1);
+                    graphics.turn_local_player(longitude, latitude);
                 }
             }
         }
@@ -2647,6 +2647,14 @@ impl ApplicationHandler for App {
             graphics.window.request_redraw();
         }
     }
+}
+
+/// Converts winit mouse motion (pixels, Y down) into `(longitude, latitude)`.
+///
+/// Yaw grows counter-clockwise, so a rightward mouse delta decreases it. Winit
+/// Y grows downward, so a downward mouse delta decreases latitude (looks down).
+fn mouse_look_delta(dx: f64, dy: f64) -> (f32, f32) {
+    (-(dx as f32) * 0.0025, -(dy as f32) * 0.0025)
 }
 
 fn main() -> ExitCode {
@@ -2718,4 +2726,19 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mouse_look_delta;
+
+    #[test]
+    fn mouse_right_turns_right_and_mouse_down_looks_down() {
+        let (longitude, latitude) = mouse_look_delta(10.0, 0.0);
+        assert!(longitude < 0.0, "rightward motion must decrease yaw");
+        assert_eq!(latitude, 0.0);
+        let (longitude, latitude) = mouse_look_delta(0.0, 10.0);
+        assert_eq!(longitude, 0.0);
+        assert!(latitude < 0.0, "downward motion must look down");
+    }
 }
