@@ -344,10 +344,12 @@ This port is free software under the **GNU General Public License v3.0**
 (GPL-3.0), because it is a derivative of both OpenSpades and piqueserver.
 See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md).
 
-It is an independent Rust port of OpenSpades, which is also GPL-3.0-or-later.
-A translation of GPL-covered code is a derivative work, so this project cannot
-be relicensed under a permissive license such as MIT. GPL is a free/libre
-license: it guarantees the four freedoms and keeps the port free.
+This is a Rust port derived from the source code of OpenSpades and
+piqueserver. OpenSpades is GPL-3.0-or-later and piqueserver is GPL-3.0; a
+translation of GPL-covered code is a derivative work, so the combined port is
+distributed as GPL-3.0. It cannot be relicensed under a permissive license such
+as MIT. GPL is a free/libre license: it guarantees the four freedoms and keeps
+the port free.
 
 No assets from the original are included; the procedural world is generated
 in code. Any future assets must be free-culture and GPL-compatible.

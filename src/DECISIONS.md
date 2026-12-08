@@ -193,7 +193,7 @@ free-culture license and attribution.
 
 ## ADR-012: The port stays GPL-3.0-or-later
 
-Status: accepted (2026-12-08)
+Status: superseded by ADR-014
 
 Context: This is a translation of the GPL-3.0-or-later OpenSpades source.
 

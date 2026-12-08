@@ -15,7 +15,7 @@
       <li>Wayland-first, with a Vulkan renderer and an OpenGL fallback</li>
       <li>Procedural world and synthesized audio: no bundled assets</li>
       <li>No C/C++ or assembly in the game</li>
-      <li>Licensed GPL-3.0-or-later</li>
+      <li>Licensed GPL-3.0</li>
     </ul>
   </description>
 

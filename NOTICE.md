@@ -9,10 +9,10 @@ Ace of Spades 0.75 / pysnip: Copyright (c) Ben Aksoy, Mathias Kaerlev and
 contributors.
 
 OpenSpades is licensed under the GNU General Public License, version 3 or
-later. A port or translation of GPL-covered source code is a derivative work,
-so this port is distributed under the same license:
+later, and piqueserver under version 3. This port is derived from both, so the
+combined work is distributed under:
 
-    GNU General Public License v3.0 or later (GPL-3.0-or-later)
+    GNU General Public License v3.0 (GPL-3.0)
 
 See LICENSE.md for the full text.
 
