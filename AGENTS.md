@@ -1,0 +1,84 @@
+# AGENTS.md
+
+Instructions for anyone (human or agent) changing this repository. Read this
+before your first edit.
+
+## What this project is
+
+OpenSpades RS is a **pure-Rust port derived from the source code** of two
+upstream projects:
+
+- **OpenSpades** (C++ client), by yvt and contributors:
+  <https://github.com/yvt/openspades>.
+- **piqueserver** (Python Ace of Spades 0.75 server), by the piqueserver
+  contributors: <https://github.com/piqueserver/piqueserver>.
+
+The Rust client is translated from OpenSpades and the Rust server in
+`src/server` is a port of piqueserver. This repository contains the Rust port,
+not the original sources or assets. See [`README.md`](README.md),
+[`NOTICE.md`](NOTICE.md) and [`LICENSE.md`](LICENSE.md). The combined work is
+distributed as **GPL-3.0** because piqueserver is GPL-3.0; parts derived from
+OpenSpades remain GPL-3.0-or-later.
+
+## Reference sources
+
+When implementing a behavior, read the matching upstream source first and port
+its constants, order of operations and edge cases; do not invent a different
+algorithm.
+
+- C++ reference: the yvt/openspades checkout. Locally it is at
+  `/home/vm/Proyectos/openspades`; otherwise clone it separately (never vendor
+  it into this repository).
+- Python reference: a piqueserver checkout at the same version as the live
+  tests (1.4.2, protocol 0.75).
+- Packet layouts, ENet framing and map formats must match the wire behavior,
+  not just compile.
+
+The port's own rules are in [`src/RULES.md`](src/RULES.md); decisions are in
+[`src/DECISIONS.md`](src/DECISIONS.md); the port plan and status are in
+[`src/MAP.md`](src/MAP.md); the next-session handover is in
+[`docs/HANDOVER_PROMPT.md`](docs/HANDOVER_PROMPT.md).
+
+## Hard constraints
+
+- Pure Rust game: no C, C++, assembly, or `*-sys` crates that compile C/C++.
+  System GPU/audio drivers are used at run time only.
+- No assets: no maps, textures, models, sounds, fonts or AngelScript from the
+  originals. The world, player models, UI font and audio are generated in
+  Rust. WGSL shaders are embedded shader code compiled by wgpu's `naga`, not
+  assets or C/C++.
+- Wayland only. Vulkan first, wgpu's OpenGL backend as the fallback.
+- The game binary must not link C/C++ libraries.
+- Only `build.py` and `agent_tools/*.py` may be Python (tooling).
+- Low-RAM development: build and test with `--jobs 1` and no debuginfo.
+
+## Layout and commands
+
+```
+src/game/     Rust client and shared engine crates
+src/server/   authoritative server, bots and the openspades-server binary
+docs/         handover and analysis notes
+agent_tools/  native development and test scripts (Python tooling)
+```
+
+```bash
+# windowed native test
+./agent_tools/playtest.py
+./agent_tools/playtest.py --connect aos://127.0.0.1:32887:0.75
+
+# standalone server
+./agent_tools/server.py --port 32887 --bots 10
+
+# tests
+CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+  cargo test --jobs 1 --manifest-path src/Cargo.toml --workspace
+```
+
+## Before committing
+
+- `cargo fmt` only the files you touched; do not reflow unrelated crates.
+- `cargo check -p openspades` with no warnings.
+- Run the workspace tests and do not lower the passing count.
+- Render changes: also run the headless render and inspect the PNG.
+- Update the status in `src/MAP.md` / `docs/HANDOVER_PROMPT.md` when the state
+  changes.
