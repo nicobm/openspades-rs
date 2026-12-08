@@ -30,6 +30,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Bitmap buffer (`Core/Bitmap.h`) | `osp-core::bitmap` | done | RGBA buffer; codecs are a separate unit |
 | Voxel model (`Core/VoxelModel.*`) | `osp-core::voxel` | done | KV6 loading, hollow fill, materials |
 | Streams (`Core/IStream.h`, memory/file streams) | `osp-core::stream` | done | memory, dynamic-memory and file streams |
+| Deflate stream | `osp-core::deflate` | done | zlib via flate2 Rust backend |
 | Filesystem (`Core/FileManager`, directory/zip FS) | `osp-core::fs` | partial | directory FS + manager done; zip FS open |
 | Settings (`Core/Settings`) | `osp-core::settings` | done | parser/writer compatible with `SPConfig.cfg` |
 | Setting groups (`SettingSet`) | `osp-core::settingset` | done | latched item handles |
