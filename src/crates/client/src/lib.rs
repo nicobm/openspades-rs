@@ -7,6 +7,7 @@
 //! [`grenade::Grenade`]). Rendering and audio are separate crates; the world
 //! only publishes events and dirty chunks for them.
 
+pub mod camera_mode;
 pub mod game_map;
 pub mod game_map_loader;
 pub mod game_map_wrapper;
@@ -22,6 +23,7 @@ pub mod voxel_model_loader;
 pub mod weapon;
 pub mod world;
 
+pub use camera_mode::ClientCameraMode;
 pub use game_map::{GameMap, GameMapListener, RayCastResult};
 pub use game_map_loader::GameMapLoader;
 pub use game_map_wrapper::{CellPos, GameMapWrapper};

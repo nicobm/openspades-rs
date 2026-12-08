@@ -48,6 +48,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | GameMap | `osp-client::game_map` | done | 512×512×64 terrain, VOXLAP5 save/load, ray casts |
 | GameMapLoader | `osp-client::game_map_loader` | done | zlib + blocking pipe + decoder thread |
 | SceneDefinition / model formats | `osp-client::scene` / `voxel_model_loader` | done | projection/view matrices, KV6 + `.meta.json` |
+| Client camera modes | `osp-client::camera_mode` | done | predicate helpers |
 | Noise samplers | `osp-client::noise` | done | 1-D coherent noise |
 | Fonts (FreeType replacement) | `osp-ui::font` | open | `ab_glyph`/`fontdue` |
 | I18n catalog (`Locales/*.json`) | `osp-core::i18n` | done | JSON catalogs + plural expression parser |
