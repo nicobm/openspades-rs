@@ -33,8 +33,8 @@ use osp_core::bitmap::Bitmap;
 use osp_core::math::{IntVector3, Vector3, Vector4, sample_random_float};
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
-use osp_render::effects::{EffectInstance, block_axes, block_cursor};
-use osp_render::models::{PlayerModel, ViewmodelPose, WeaponKind};
+use osp_render::effects::{EffectInstance, MuzzleFlash, block_axes, block_cursor, muzzle_flash};
+use osp_render::models::{PlayerModel, ViewmodelPose, WeaponKind, viewmodel_muzzle_posed};
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{
     BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, DamageFeedback, Hud, Menu,
@@ -79,6 +79,7 @@ fn print_help(program: &str) {
     println!("  --region N              Headless terrain region size (0 = full map, default 256)");
     println!("  --camera X,Y,Z,YAW,PITCH  Camera for the headless render");
     println!("  --audio-test            Play one synthesized sound and exit");
+    println!("  --bots N                Bots in the local match (default 10)");
     println!();
     println!("Wayland only. WASD move, Space jump, Ctrl crouch, Shift sprint,");
     println!("V sneak, 1-4 tools, R reload, mouse look/fire, Esc menu.");
@@ -94,6 +95,7 @@ struct Options {
     height: u32,
     region: Option<Region>,
     camera: Camera,
+    bots: usize,
 }
 
 impl Default for Options {
@@ -110,6 +112,7 @@ impl Default for Options {
             height: 360,
             region: Some((128, 128, 256, 256)),
             camera,
+            bots: 10,
         }
     }
 }
@@ -138,6 +141,14 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         match args[i].as_str() {
             "--headless" => options.headless = true,
             "--audio-test" => options.audio_test = true,
+            "--bots" => {
+                i += 1;
+                options.bots = args
+                    .get(i)
+                    .ok_or_else(|| "--bots needs a number".to_owned())?
+                    .parse()
+                    .map_err(|_| "--bots must be a number".to_owned())?;
+            }
             "--output" => {
                 i += 1;
                 options.output = PathBuf::from(
@@ -462,6 +473,8 @@ struct Graphics {
     viewmodel_sway: f32,
     /// Decaying firing recoil impulse fed to the viewmodel pose (`0..=1`).
     viewmodel_recoil: f32,
+    /// Short-lived additive flash at the local viewmodel muzzle.
+    muzzle_flash: Option<MuzzleFlash>,
 }
 
 /// Which UI surface, if any, currently captures keyboard input.
@@ -549,6 +562,7 @@ impl Graphics {
             cursor_grabbed: false,
             viewmodel_sway: 0.0,
             viewmodel_recoil: 0.0,
+            muzzle_flash: None,
         };
         graphics.push_startup_help();
         graphics.sync_camera();
@@ -1098,6 +1112,7 @@ impl Graphics {
 
         self.sync_camera();
         self.drain_audio();
+        self.advance_muzzle_flash(dt);
         self.spawn_effects();
         self.update_entities(dt);
     }
@@ -1275,6 +1290,48 @@ impl Graphics {
         }
     }
 
+    /// Ages the local muzzle flash and drops it once its lifetime ends.
+    fn advance_muzzle_flash(&mut self, dt: f32) {
+        let expired = if let Some(flash) = self.muzzle_flash.as_mut() {
+            flash.advance(dt);
+            flash.is_expired()
+        } else {
+            false
+        };
+        if expired {
+            self.muzzle_flash = None;
+        }
+    }
+
+    /// Places the local muzzle flash at the viewmodel barrel tip.
+    ///
+    /// The viewmodel lives in view space (X right, Y up, -Z forward); this
+    /// converts its posed muzzle point into world space with the local
+    /// player's basis so the flash lands exactly where the gun points.
+    fn spawn_local_muzzle_flash(&mut self) {
+        let Some(kind) = self.local_viewmodel() else {
+            return;
+        };
+        let Some(muzzle) = viewmodel_muzzle_posed(kind, &self.viewmodel_pose()) else {
+            return;
+        };
+        let Some((eye, front, right, up)) = self
+            .game
+            .local_player()
+            .map(|player| (player.eye(), player.front(), player.right(), player.up()))
+        else {
+            return;
+        };
+        let position = eye + right * muzzle[0] + up * muzzle[1] + front * (-muzzle[2]);
+        let size = match kind {
+            WeaponKind::Shotgun => 0.12,
+            WeaponKind::Rifle => 0.09,
+            WeaponKind::Smg => 0.075,
+            _ => 0.085,
+        };
+        self.muzzle_flash = Some(muzzle_flash([position.x, position.y, position.z], size));
+    }
+
     /// Turns queued authoritative-world events into local effect entities.
     ///
     /// The server listener already saw the authoritative positions, so the
@@ -1294,22 +1351,26 @@ impl Graphics {
                     else {
                         continue;
                     };
-                    if player == self.game.local_player_id() {
-                        self.viewmodel_recoil = 1.0;
-                    }
                     let muzzle = eye + front * 0.35;
                     let fly = (right + Vector3::make(0.0, 0.0, 0.55)).normalize();
                     self.entities
                         .push(LocalEntity::GunCasing(GunCasing::new(muzzle, front, fly)));
 
-                    // A very brief additive flash at the muzzle.
-                    let mut flash = ParticleSpriteEntity::new(Vector4::make(1.0, 0.82, 0.32, 1.0));
-                    flash.set_life_time(0.06, 0.0, 0.06);
-                    flash.set_trajectory(muzzle, Vector3::zero(), 1.0, 0.0);
-                    flash.set_radius(0.09, 0.0, 1.0);
-                    flash.set_additive(true);
-                    flash.set_block_hit_action(BlockHitAction::Ignore);
-                    self.entities.push(LocalEntity::Particle(flash));
+                    if player == self.game.local_player_id() {
+                        self.viewmodel_recoil = 1.0;
+                        self.spawn_local_muzzle_flash();
+                    } else {
+                        // Remote players get a world-space particle flash; the
+                        // local player's flash is the additive viewmodel one.
+                        let mut flash =
+                            ParticleSpriteEntity::new(Vector4::make(1.0, 0.82, 0.32, 1.0));
+                        flash.set_life_time(0.06, 0.0, 0.06);
+                        flash.set_trajectory(muzzle, Vector3::zero(), 1.0, 0.0);
+                        flash.set_radius(0.09, 0.0, 1.0);
+                        flash.set_additive(true);
+                        flash.set_block_hit_action(BlockHitAction::Ignore);
+                        self.entities.push(LocalEntity::Particle(flash));
+                    }
                 }
                 EffectSpawn::Tracer { start, end } => {
                     if (end - start).length() > 1e-4 {
@@ -1508,6 +1569,9 @@ impl Graphics {
                 LocalEntity::Corpse(_) => {}
             }
         }
+        if let Some(flash) = self.muzzle_flash.and_then(|flash| flash.instance()) {
+            effects.push(flash);
+        }
         if let Some(cursor) = self.local_block_cursor() {
             effects.push(cursor);
         }
@@ -1665,18 +1729,20 @@ struct App {
     mouse_primary: bool,
     mouse_secondary: bool,
     camera: Camera,
+    bots: usize,
     /// Last pointer position in window (physical) coordinates.
     pointer: (f64, f64),
 }
 
 impl App {
-    fn new(camera: Camera) -> Self {
+    fn new(camera: Camera, bots: usize) -> Self {
         Self {
             graphics: None,
             keys: HashSet::new(),
             mouse_primary: false,
             mouse_secondary: false,
             camera,
+            bots,
             pointer: (-1.0, -1.0),
         }
     }
@@ -1696,7 +1762,8 @@ impl App {
 
         // No assets are bundled: the match is generated by code.
         eprintln!("using the procedural map (no assets bundled)");
-        let mut game = osp_server::LocalMatch::new().map_err(|e| e.to_string())?;
+        let mut game =
+            osp_server::LocalMatch::new_with_bots(self.bots).map_err(|e| e.to_string())?;
 
         // Route authoritative world events (footsteps, shots, hits) to audio
         // and to the local effect spawner.
@@ -2095,7 +2162,7 @@ fn main() -> ExitCode {
         }
     };
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(options.camera);
+    let mut app = App::new(options.camera, options.bots);
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("openspades: event loop failed: {err}");
         return ExitCode::FAILURE;

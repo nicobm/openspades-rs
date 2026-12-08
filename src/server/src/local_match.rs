@@ -17,9 +17,14 @@ pub struct LocalMatch {
 }
 
 impl LocalMatch {
-    /// Creates a procedural match with one human player and four bots.
+    /// Creates a procedural match with one human player and ten bots.
     pub fn new() -> CoreResult<Self> {
-        Self::new_with_maps(GameMap::procedural(), GameMap::procedural(), 4)
+        Self::new_with_bots(10)
+    }
+
+    /// Creates a procedural match with the requested number of bots.
+    pub fn new_with_bots(bot_count: usize) -> CoreResult<Self> {
+        Self::new_with_maps(GameMap::procedural(), GameMap::procedural(), bot_count)
     }
 
     /// Creates a match with explicit maps (useful for tests) and bot count.
