@@ -77,6 +77,32 @@ impl LocalMatch {
             .set_player_input(self.local_player_id, input, weapon_input)
     }
 
+    /// Changes the local player's tool on the authoritative server.
+    pub fn set_tool(&mut self, tool: osp_client::ToolType) -> CoreResult<()> {
+        self.server
+            .world_mut()
+            .with_player_mut(self.local_player_id as usize, |player, world| {
+                player.set_tool(world, tool)
+            })
+            .ok_or_else(|| {
+                osp_core::CoreError::new("RuntimeError", "local player does not exist")
+            })??;
+        Ok(())
+    }
+
+    /// Starts a reload for the local player on the authoritative server.
+    pub fn reload(&mut self) -> CoreResult<()> {
+        self.server
+            .world_mut()
+            .with_player_mut(self.local_player_id as usize, |player, world| {
+                player.reload(world)
+            })
+            .ok_or_else(|| {
+                osp_core::CoreError::new("RuntimeError", "local player does not exist")
+            })?;
+        Ok(())
+    }
+
     /// Advances the server and applies its snapshots to the client.
     pub fn advance(&mut self, dt: f32) -> CoreResult<()> {
         self.server.advance(dt)?;
@@ -129,6 +155,19 @@ mod tests {
             assert!(player.position().y.is_finite());
             assert!(player.position().z.is_finite());
         }
+    }
+
+    #[test]
+    fn local_player_tool_and_reload_are_forwarded() {
+        let mut game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 1).unwrap();
+        game.set_tool(osp_client::ToolType::Block).unwrap();
+        let player = game
+            .server()
+            .world()
+            .get_player(game.local_player_id() as usize)
+            .unwrap();
+        assert_eq!(player.tool(), osp_client::ToolType::Block);
+        game.reload().unwrap();
     }
 
     #[test]
