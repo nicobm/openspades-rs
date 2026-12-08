@@ -34,6 +34,6 @@ GPL-3.0-or-later; the combined distribution is GPL-3.0.
 
 ENet reference
 --------------
-The Rust ENet implementation in src/crates/enet reimplements the protocol and
+The Rust ENet implementation in src/game/enet reimplements the protocol and
 range coder from ENet (https://github.com/lsalzman/enet), Copyright (c)
 2002-2024 Lee Salzman and contributors, MIT license. No C code is linked.

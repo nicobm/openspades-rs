@@ -42,24 +42,25 @@ local CTF match against bots. `Esc` returns to the menu.
 
 ## Where things are
 
-- `src/` — Rust workspace (`Cargo.toml`); crates under `src/crates/`.
-- `src/server/` — authoritative local server + bots (`src/server/bots/`).
-- `src/crates/core` — math, strings, CP437, bitmap, voxel, streams, deflate,
+- `src/` — Rust workspace (`Cargo.toml`); crates under `src/game/`.
+- `src/server/` — authoritative server: `LocalServer` (in-process), `network`
+  (ENet/UDP sessions), `bin/openspades-server.rs`, and bots in `src/server/bots/`.
+- `src/game/core` — math, strings, CP437, bitmap, voxel, streams, deflate,
   settings, logging, i18n, CPUID, threads, dispatch, semaphore.
-- `src/crates/client` — map, loader, world, player, weapons, grenades,
+- `src/game/client` — map, loader, world, player, weapons, grenades,
   CTF/TC modes, scene, local entities (corpses, tracers, casings, particles,
   smoke, falling blocks).
-- `src/crates/codec` — PNG/JPEG/TGA/WAV; optional Opus feature.
-- `src/crates/net` — AoS 0.75/0.76 packet codec, server decoder, WorldSync,
+- `src/game/codec` — PNG/JPEG/TGA/WAV; optional Opus feature.
+- `src/game/net` — AoS 0.75/0.76 packet codec, server decoder, WorldSync,
   NetClient orchestration.
-- `src/crates/enet` — pure-Rust ENet: wire codec, range coder, client state
+- `src/game/enet` — pure-Rust ENet: wire codec, range coder, client state
   machine.
-- `src/crates/audio` — procedural synth, mixer, spatialization, cpal output.
-- `src/crates/render` — wgpu 31: terrain chunks, models/viewmodel, effects,
+- `src/game/audio` — procedural synth, mixer, spatialization, cpal output.
+- `src/game/render` — wgpu 31: terrain chunks, models/viewmodel, effects,
   sky, water, HUD overlay, headless render.
-- `src/crates/ui` — code-defined bitmap font, views, HUD, menu, console, chat,
+- `src/game/ui` — code-defined bitmap font, views, HUD, menu, console, chat,
   preferences, server list.
-- `src/crates/app` — Wayland window, menu/playing flow, LocalMatch, HUD.
+- `src/game/app` — Wayland window, menu/playing flow, LocalMatch, HUD.
 
 Port plan and status: `src/MAP.md`. Decisions: `src/DECISIONS.md`. Behavior
 rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
@@ -68,21 +69,26 @@ rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
 
 As of the last handover update:
 
-- **370 tests passing** with `cargo test --workspace -j1`, no warnings.
+- **383 tests passing** with `cargo test --workspace -j1`, no warnings.
 - Single-player local match with bots, CTF/TC rules, captures, rounds,
   respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
   block cursor, effects, sky, water and 3D audio.
 - Networking code (AoS + ENet + NetClient) is implemented and was validated
   live against piqueserver 1.4.2 (0.75): handshake, map download, StateData,
-  join and in-game packets. See `src/crates/net/examples/probe.rs`.
-- The app still defaults to the in-process local server. The next step is a
-  real Rust server in `src/server` (a piqueserver equivalent) plus a
-  connect-to-server flow in the app.
+  join and in-game packets. See `src/game/net/examples/probe.rs`.
+- The standalone Rust server is implemented and validated against our own
+  `NetClient` and probe: ENet handshake, map download, join, movement, blocks
+  and chat. The app still defaults to the in-process local server; connecting
+  the app to a remote address is the next integration step.
+- The client was validated live against piqueserver 1.4.2 (0.75).
 - Damage feedback, death/limbo screen and the `Tab` scoreboard are done.
 
 ## What to do next, in order
 
-1. **Local match polish**:
+1. **Remote server flow in the app**: connect to `aos://host:port:0.75`,
+   show the map download, reuse `NetClient` + `WorldSync`, and keep the local
+   match as the offline mode.
+2. **Local match polish**:
    - per-weapon procedural models and muzzle flash,
    - map objects/intel/checkpoint visuals,
    - team/class selection and capture notifications,

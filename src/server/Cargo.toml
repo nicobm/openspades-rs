@@ -11,7 +11,7 @@ name = "openspades-server"
 path = "src/bin/openspades-server.rs"
 
 [dependencies]
-osp-core = { path = "../crates/core" }
-osp-client = { path = "../crates/client" }
-osp-net = { path = "../crates/net" }
-osp-enet = { path = "../crates/enet" }
+osp-core = { path = "../game/core" }
+osp-client = { path = "../game/client" }
+osp-net = { path = "../game/net" }
+osp-enet = { path = "../game/enet" }

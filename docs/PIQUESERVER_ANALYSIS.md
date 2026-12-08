@@ -10,7 +10,7 @@ commitment to port piqueserver line by line.
 - Runtime used for the live tests: piqueserver **1.4.2** (manylinux cp311
   wheel), protocol `GAME_VERSION = 3` (Ace of Spades 0.75).
 - The client was validated live against it; see
-  `src/crates/net/examples/probe.rs`.
+  `src/game/net/examples/probe.rs`.
 
 ## rust-anything analyze
 

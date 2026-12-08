@@ -84,14 +84,14 @@ cheap.
 Decision:
 
 ```
-src/crates/core    osp-core    math, strings, voxel, bitmap, streams, fs, settings
-src/crates/codec   osp-codec   image/audio/model container formats
-src/crates/net     osp-net     ENet-compatible transport + AoS protocol
-src/crates/render  osp-render  GL device and renderer
-src/crates/client  osp-client  world, player, weapons, game modes
-src/crates/audio   osp-audio   device and playback
-src/crates/ui      osp-ui      views, menus, HUD (replaces .as)
-src/crates/app     openspades  entry point, window, game loop
+src/game/core    osp-core    math, strings, voxel, bitmap, streams, fs, settings
+src/game/codec   osp-codec   image/audio/model container formats
+src/game/net     osp-net     ENet-compatible transport + AoS protocol
+src/game/render  osp-render  GL device and renderer
+src/game/client  osp-client  world, player, weapons, game modes
+src/game/audio   osp-audio   device and playback
+src/game/ui      osp-ui      views, menus, HUD (replaces .as)
+src/game/app     openspades  entry point, window, game loop
 ```
 
 Consequences: The original's directory structure maps onto crates, so a unit
@@ -104,7 +104,7 @@ Status: accepted (2026-12-08)
 
 Context: A whole-app port must stay runnable while units move.
 
-Decision: `src/crates/app` is the front door and owns `main`. It starts with
+Decision: `src/game/app` is the front door and owns `main`. It starts with
 argument handling (`--help`, `--version`) and grows subsystem by subsystem.
 The C++ original is kept as an external reference checkout, not in this
 repository (see `REFERENCE.md`).
@@ -257,3 +257,21 @@ Consequences: The build stays `cargo` + `rustc` only and links no C/C++.
 Alternatives were rejected: GLSL ties the renderer to OpenGL, rust-gpu
 (Rust to SPIR-V) is experimental and needs a nightly toolchain, hand-building
 naga IR is impractical, and a software renderer loses GPU performance.
+
+## ADR-016: The workspace is `src/game` plus `src/server`
+
+Status: accepted (2026-12-08)
+
+Context: The client and its engine crates lived in `src/crates`, while the
+authoritative server lived in `src/server`. The two names described the same
+kind of thing, which made the layout read as if the server were outside the
+crates and the game crates were a generic library shelf.
+
+Decision: Rename `src/crates` to `src/game` and keep `src/server` as the
+authoritative server package. Both are workspace members; the package names
+(`osp-core`, `osp-client`, `osp-server`, `openspades`, ...) do not change.
+The server's path dependencies point at `../game/*`.
+
+Consequences: The layout states the split directly: `src/game` is the client
+and shared engine, `src/server` is the authoritative server and bots. No build
+script or Flatpak path depended on the old directory name.

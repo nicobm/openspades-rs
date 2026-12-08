@@ -74,9 +74,10 @@ The migration is tracked wave by wave in
 
 > **Status:** the foundation, the destructible map, the client simulation
 > (`World`/`Player`/`Weapon`), the wgpu renderer, procedural audio, the Rust UI
-> crate and a local first-person match against bots are implemented and tested.
-> Networking and the advanced render passes are next. See `src/MAP.md` for the
-> exact state; the full workspace currently passes **370 tests**.
+> crate, a local first-person match against bots, and a standalone ENet/UDP
+> server are implemented and tested. The client interoperates with a real
+> piqueserver 1.4.2. Advanced render passes are deferred. See `src/MAP.md` for
+> the exact state; the full workspace currently passes **383 tests**.
 
 ## 3. Features
 
@@ -85,12 +86,15 @@ The migration is tracked wave by wave in
 - Capture the Flag and Territory Control game modes.
 - Vulkan renderer (`wgpu`) with an automatic **OpenGL fallback** when Vulkan
   is unavailable, and a procedural voxel world.
-- Shadows, SSAO, bloom, FXAA, depth of field and other post-processing effects
-  are ported in the render wave.
+- Shadows, SSAO, bloom, FXAA and depth of field are deferred to a later render
+  wave (see `docs/HANDOVER_PROMPT.md`); the current renderer is complete for
+  play without them.
 - Procedurally synthesized audio (gunshots, footsteps, UI, impacts) mixed by a
-  software mixer; no sample assets. Positional attenuation is being wired to
-  the world.
+  software mixer; no sample assets. Distance attenuation and equal-power pan
+  follow the local listener.
 - Built-in server list, friends and configuration screens.
+- Standalone Rust server (`openspades-server`) over ENet/UDP with bots, CTF/TC,
+  procedural maps and protocol 0.75.
 - Cross-platform codebase; Linux is the first Rust target.
 
 ## 4. Quick start (Flatpak)
@@ -228,6 +232,25 @@ documented in [`agent_tools/README.md`](agent_tools/README.md).
 The helper scripts build with **one rustc job and no debuginfo** so the workspace
 builds on small VMs. Override with `--jobs N` when you have more RAM.
 
+### Standalone server
+
+Build and run the authoritative Rust server (no Flatpak):
+
+```bash
+cargo run --manifest-path src/Cargo.toml -p osp-server \
+  --bin openspades-server -- --port 32887 --bots 10 --mode ctf
+```
+
+It prints the `aos://HOST:PORT:0.75` address and serves the procedural map,
+joins, movement, blocks, chat and 60 Hz snapshots over ENet/UDP. The client
+binary currently starts a local match; remote connection from the menu is the
+next integration step. To test the wire path now, use the probe:
+
+```bash
+cargo run --manifest-path src/Cargo.toml -p osp-net --example probe -- \
+  aos://127.0.0.1:32887:0.75
+```
+
 ### Headless render (no window)
 
 For CI and low-resource machines, render one frame offscreen and save a PNG:
@@ -260,15 +283,17 @@ region to keep memory and CPU low.
     ├── DECISIONS.md             # architecture decisions (ADRs)
     ├── GLOSSARY.md              # domain terms
     ├── RULES.md                 # behavior rules for the port
-    └── crates/
-        ├── core/                # osp-core: math, strings, bitmap, voxel, streams
-        ├── app/                 # openspades: entry point and game loop
-        ├── codec/               # osp-codec: image/audio/model formats (planned)
-        ├── net/                 # osp-net: ENet-compatible transport + protocol
-        ├── render/              # osp-render: GL device and renderer
-        ├── client/              # osp-client: world, player, weapons, game modes
-        ├── audio/               # osp-audio: procedural synth, device, playback
-        └── ui/                  # osp-ui: menus, console, HUD (replaces .as)
+    ├── game/
+    │   ├── core/                # osp-core: math, strings, bitmap, voxel, streams
+    │   ├── app/                 # openspades: entry point and game loop
+    │   ├── codec/               # osp-codec: image/audio/model formats
+    │   ├── net/                 # osp-net: ENet-compatible transport + protocol
+    │   ├── enet/                # osp-enet: pure-Rust ENet client and server
+    │   ├── render/              # osp-render: wgpu device, renderer, shaders
+    │   ├── client/              # osp-client: world, player, weapons, game modes
+    │   ├── audio/               # osp-audio: procedural synth, device, playback
+    │   └── ui/                  # osp-ui: menus, console, HUD (replaces .as)
+    └── server/                  # osp-server: authoritative server and bots
 ```
 
 The C++ original is a separate checkout (`reference/openspades`, ignored by
@@ -368,7 +393,7 @@ validated live against **piqueserver 1.4.2** (`GAME_VERSION = 3`): ENet
 handshake, version/extension negotiation, fragmented and zlib-compressed map
 download, `StateData`, join, spawn and in-game packets (position, orientation,
 input, chat) all interoperate. The probe lives at
-`src/crates/net/examples/probe.rs`.
+`src/game/net/examples/probe.rs`.
 
 The network path is implemented but the app still defaults to the in-process
 local match; connecting the client to a remote server is the next integration
@@ -391,7 +416,7 @@ the original sources or assets.
   contributors. The protocol, game rules and voxel formats originate there.
 - **ENet** — reliable UDP protocol and range coder, by Lee Salzman and
   contributors (<https://github.com/lsalzman/enet>, MIT). The Rust port in
-  `src/crates/enet` reimplements the wire protocol and range coder; no C code
+  `src/game/enet` reimplements the wire protocol and range coder; no C code
   is linked.
 
 Because piqueserver is licensed under **GPL-3.0**, the combined port is
