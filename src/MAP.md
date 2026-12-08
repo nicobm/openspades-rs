@@ -90,7 +90,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
 | Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
-| Workspace tests | all crates | 343 passing | `cargo test --workspace -j1` |
+| Workspace tests | all crates | 345 passing | `cargo test --workspace -j1` |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |
 | Map renderer / chunks | `osp-render::terrain` | partial | one-shot voxel mesh; chunk streaming open |
@@ -109,7 +109,8 @@ The original's 68 AngelScript files (~13.7k lines) are rewritten in Rust; none a
 |---|---|---|
 | View/widget framework | `osp-ui::view` | done | labels, panels, buttons, vertical list |
 | Main menu | `osp-ui::menu` | done | items, navigation, actions |
-| Startup screen, server list | `osp-ui` | open |
+| Startup screen + menu flow | `osp-ui` + `osp-app` | done | Play/Preferences/Quit, Esc returns |
+| Server list | `osp-ui::server_list` | done | data model |
 | HUD + chat + scoreboard | `osp-ui::hud` | done | crosshair, health, ammo, chat, scoreboard |
 | Console + chat + preferences | `osp-ui` | done | line editor, history, chat, preferences, server list |
 | Preferences / config views | `osp-ui` | open |
