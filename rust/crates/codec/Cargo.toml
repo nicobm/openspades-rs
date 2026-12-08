@@ -1,0 +1,23 @@
+[package]
+name = "osp-codec"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Pure-Rust image and audio codecs for OpenSpades"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+osp-core = { path = "../core" }
+# PNG encode/decode (pure Rust).
+png = "0.18"
+# JPEG decode and encode (pure Rust). `jpeg-decoder`'s default Rayon feature is
+# not needed here, so the dependency stays single-threaded and small.
+jpeg-decoder = { version = "0.3", default-features = false }
+jpeg-encoder = "0.7"
+# Optional: Ogg Opus decoding for user-supplied audio. The game synthesizes
+# its own sounds, so the default build does not need Opus at all.
+opus-pure = { version = "0.2", optional = true }
+
+[features]
+default = []
+opus = ["dep:opus-pure"]

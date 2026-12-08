@@ -1,0 +1,19 @@
+[package]
+name = "openspades"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "OpenSpades, rewritten in Rust"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "openspades"
+path = "src/main.rs"
+
+[dependencies]
+osp-audio = { path = "../audio" }
+osp-client = { path = "../client" }
+osp-codec = { path = "../codec" }
+osp-core = { path = "../core" }
+osp-render = { path = "../render" }
+winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }

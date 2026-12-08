@@ -1,0 +1,10 @@
+[package]
+name = "osp-enet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Pure-Rust ENet-compatible transport for the OpenSpades port"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+osp-core = { path = "../core" }

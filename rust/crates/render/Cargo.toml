@@ -1,0 +1,15 @@
+[package]
+name = "osp-render"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "OpenSpades renderer on wgpu (Vulkan on Linux)"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+osp-core = { path = "../core" }
+osp-client = { path = "../client" }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
+winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }

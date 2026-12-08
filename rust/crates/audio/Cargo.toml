@@ -1,0 +1,14 @@
+[package]
+name = "osp-audio"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Procedural audio for the OpenSpades Rust port (no sample assets)"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+cpal = { version = "0.18", optional = true }
+
+[features]
+default = ["playback"]
+playback = ["dep:cpal"]

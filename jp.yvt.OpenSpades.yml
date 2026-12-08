@@ -1,0 +1,42 @@
+id: jp.yvt.OpenSpades
+default-branch: stable
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: openspades
+
+finish-args:
+  - --socket=wayland
+  - --socket=pulseaudio
+  # GPU access: Vulkan first, wgpu OpenGL fallback.
+  - --device=dri
+  - --device=input
+  - --share=network
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+
+modules:
+  - name: openspades
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/openspades/.cargo-home
+        CARGO_BUILD_JOBS: '1'
+        CARGO_PROFILE_RELEASE_DEBUG: '0'
+    build-commands:
+      - cargo build --release --locked --manifest-path rust/Cargo.toml
+      - install -Dm755 rust/target/release/openspades /app/bin/openspades
+      - install -Dm644 openspades.desktop /app/share/applications/jp.yvt.OpenSpades.desktop
+      - install -Dm644 openspades.svg /app/share/icons/hicolor/scalable/apps/jp.yvt.OpenSpades.svg
+      - install -Dm644 jp.yvt.OpenSpades.appdata.xml /app/share/metainfo/jp.yvt.OpenSpades.appdata.xml
+      - install -Dm644 LICENSE /app/share/licenses/jp.yvt.OpenSpades/LICENSE
+      - install -Dm644 NOTICE /app/share/licenses/jp.yvt.OpenSpades/NOTICE
+    sources:
+      - type: dir
+        path: .flatpak-src

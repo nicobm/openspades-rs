@@ -1,0 +1,37 @@
+# agent_tools
+
+Developer and agent tooling. **End users do not run these scripts**; they
+install the game with the Flatpak build:
+
+```bash
+python3 build.py
+```
+
+These scripts build and test the game natively on Linux (no Flatpak), which is
+much faster during development.
+
+| Script | Purpose |
+|---|---|
+| `build_native.py` | `cargo build` the Rust workspace, run the tests, optionally launch the game. |
+| `run_native.py` | Launch the natively built binary (builds it first if needed). |
+| `test.py` | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`. |
+
+Audio smoke test (synthesized, no assets):
+
+```bash
+./agent_tools/run_native.py -- --audio-test
+```
+
+Examples:
+
+```bash
+./agent_tools/build_native.py                # release build + tests
+./agent_tools/build_native.py --debug --run  # debug build, then launch
+./agent_tools/run_native.py                  # launch the release build
+./agent_tools/test.py --fix                  # format, lint, test
+```
+
+Requirements: Rust (1.88+), a Wayland session, and a working Vulkan driver
+(OpenGL fallback is automatic). `build_native.py` looks for `cargo` on `PATH`
+and in `~/.cargo/bin`. The default is `--jobs 1` and no debuginfo, so it builds
+on low-RAM VMs; pass `--jobs N` if you have more memory.
