@@ -74,6 +74,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Standalone ENet server | `osp-server::network` | done | peers, map download, join, 60 Hz snapshots |
 | Server binary | `osp-server` bin | done | `openspades-server --port --bots --mode` |
 | Remote client | `osp-app::session` | done | Connect menu, `--connect`, map download screen |
+| CTF/TC map objects | `osp-render::models` | done | intel flags, checkpoints, owner colors |
 | Simple bots | `src/server/bots` | done | wander, jump, fire bursts |
 | Server→client loopback | `src/server/tests` | done | snapshots applied with `WorldSync` |
 
