@@ -3,11 +3,15 @@
 //! Ace of Spades servers speak ENet. The original client links the C ENet
 //! library (`Sources/ENet`); this crate replaces it with a Rust implementation
 //! of the protocol. `protocol` contains the wire structures and command codec,
-//! the adaptive range coder and the connection state machine are built on top
-//! of it next.
+//! `range` the adaptive order-2 PPM range coder used for compressed datagrams,
+//! and `client` a transport-independent client state machine (handshake,
+//! reliable channels, acknowledgements, retransmission, fragmentation and
+//! disconnection).
 
+pub mod client;
 pub mod protocol;
 pub mod range;
 
+pub use client::{ClientState, EnetClient, Event};
 pub use protocol::{Command, CommandHeader, Datagram, DatagramCommand, ProtocolHeader};
 pub use range::RangeCoder;

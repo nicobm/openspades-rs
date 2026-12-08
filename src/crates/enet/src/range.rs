@@ -91,10 +91,7 @@ impl RangeCoder {
     /// strictly smaller than the original; callers can compare lengths and
     /// fall back to the uncompressed body.
     pub fn compress(&mut self, data: &[u8]) -> Vec<u8> {
-        let limit = data
-            .len()
-            .saturating_mul(2)
-            .saturating_add(64);
+        let limit = data.len().saturating_mul(2).saturating_add(64);
         self.compress_with_limit(data, limit)
     }
 
@@ -153,7 +150,8 @@ impl RangeCoder {
                     }
                 } else {
                     let escapes = self.symbols[subcontext].escapes;
-                    if escapes > 0 && escapes < total
+                    if escapes > 0
+                        && escapes < total
                         && !encode_symbol(
                             &mut out,
                             out_limit,
@@ -168,8 +166,7 @@ impl RangeCoder {
                     }
                     self.symbols[subcontext].escapes =
                         escapes.wrapping_add(SUBCONTEXT_ESCAPE_DELTA);
-                    self.symbols[subcontext].total =
-                        total.wrapping_add(SUBCONTEXT_ESCAPE_DELTA);
+                    self.symbols[subcontext].total = total.wrapping_add(SUBCONTEXT_ESCAPE_DELTA);
                 }
 
                 self.symbols[subcontext].total = self.symbols[subcontext]
@@ -415,19 +412,13 @@ impl RangeCoder {
                 if guard > MAX_SYMBOLS {
                     return Vec::new();
                 }
-                let (symbol, _under, count) = self.context_encode(
-                    &mut next_symbol,
-                    patch,
-                    value,
-                    SUBCONTEXT_SYMBOL_DELTA,
-                    0,
-                );
+                let (symbol, _under, count) =
+                    self.context_encode(&mut next_symbol, patch, value, SUBCONTEXT_SYMBOL_DELTA, 0);
                 parent.store(&mut self.symbols, &mut predicted, symbol);
 
                 if count == 0 {
                     let escapes = self.symbols[patch].escapes;
-                    self.symbols[patch].escapes =
-                        escapes.wrapping_add(SUBCONTEXT_ESCAPE_DELTA);
+                    self.symbols[patch].escapes = escapes.wrapping_add(SUBCONTEXT_ESCAPE_DELTA);
                     self.symbols[patch].total = self.symbols[patch]
                         .total
                         .wrapping_add(SUBCONTEXT_ESCAPE_DELTA);
@@ -478,12 +469,7 @@ impl RangeCoder {
         index
     }
 
-    fn create_context(
-        &mut self,
-        next_symbol: &mut usize,
-        escapes: u16,
-        minimum: u16,
-    ) -> usize {
+    fn create_context(&mut self, next_symbol: &mut usize, escapes: u16, minimum: u16) -> usize {
         let index = self.alloc_symbol(next_symbol, 0, 0);
         self.symbols[index].escapes = escapes;
         self.symbols[index].total = escapes + 256 * minimum;
@@ -513,8 +499,7 @@ impl RangeCoder {
         loop {
             let node_value = self.symbols[node].value;
             if value < node_value {
-                self.symbols[node].under =
-                    self.symbols[node].under.wrapping_add(update);
+                self.symbols[node].under = self.symbols[node].under.wrapping_add(update);
                 let left = self.symbols[node].left;
                 if left != 0 {
                     node += left as usize;
@@ -536,13 +521,9 @@ impl RangeCoder {
             } else {
                 let node_count = self.symbols[node].count as u16;
                 count = count.wrapping_add(node_count);
-                under = under.wrapping_add(
-                    self.symbols[node].under.wrapping_sub(node_count),
-                );
-                self.symbols[node].under =
-                    self.symbols[node].under.wrapping_add(update);
-                self.symbols[node].count =
-                    (node_count.wrapping_add(update)) as u8;
+                under = under.wrapping_add(self.symbols[node].under.wrapping_sub(node_count));
+                self.symbols[node].under = self.symbols[node].under.wrapping_add(update);
+                self.symbols[node].count = (node_count.wrapping_add(update)) as u8;
                 return (node, under, count);
             }
         }
@@ -600,8 +581,7 @@ impl RangeCoder {
                     return None;
                 }
                 // createRight
-                let value =
-                    (node_value as u16 + 1 + (code - after) / minimum) as u8;
+                let value = (node_value as u16 + 1 + (code - after) / minimum) as u8;
                 under = code - (code - after) % minimum;
                 let symbol = self.alloc_symbol(next_symbol, value, update as u8);
                 self.symbols[node].right = (symbol - node) as u16;
@@ -643,8 +623,7 @@ impl RangeCoder {
                 count = count.wrapping_add(node_count);
                 under = after.wrapping_sub(before);
                 self.symbols[node].under = node_under.wrapping_add(update);
-                self.symbols[node].count =
-                    (node_count.wrapping_add(update)) as u8;
+                self.symbols[node].count = (node_count.wrapping_add(update)) as u8;
                 return Some(Decoded {
                     value: node_value,
                     under,
@@ -705,11 +684,7 @@ impl RangeCoder {
     ) {
         if *next_symbol >= MAX_SYMBOLS - SUBCONTEXT_ORDER {
             *next_symbol = 0;
-            self.create_context(
-                next_symbol,
-                CONTEXT_ESCAPE_MINIMUM,
-                CONTEXT_SYMBOL_MINIMUM,
-            );
+            self.create_context(next_symbol, CONTEXT_ESCAPE_MINIMUM, CONTEXT_SYMBOL_MINIMUM);
             *predicted = 0;
             *order = 0;
         }
@@ -917,6 +892,19 @@ mod tests {
         let data = b"hello, ENet range coder";
         let mut coder = RangeCoder::new();
         assert_eq!(coder.compress(data), REFERENCE);
+        assert_eq!(coder.decompress(&REFERENCE, data.len()), data);
+    }
+
+    #[test]
+    fn matches_reference_implementation_pattern() {
+        // Also produced by the C reference implementation.
+        const REFERENCE: [u8; 16] = [
+            0x62, 0x02, 0xd1, 0x25, 0x88, 0xb7, 0xf7, 0xf5, 0xd0, 0xc0, 0x6c, 0xd5, 0xba, 0xc1,
+            0x5f, 0x65,
+        ];
+        let data: Vec<u8> = (0..3_000).map(|index| b"abc"[index % 3]).collect();
+        let mut coder = RangeCoder::new();
+        assert_eq!(coder.compress(&data), REFERENCE);
         assert_eq!(coder.decompress(&REFERENCE, data.len()), data);
     }
 

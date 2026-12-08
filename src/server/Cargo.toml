@@ -1,0 +1,12 @@
+[package]
+name = "osp-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Local in-process Ace of Spades server for OpenSpades RS"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+osp-core = { path = "../crates/core" }
+osp-client = { path = "../crates/client" }
+osp-net = { path = "../crates/net" }

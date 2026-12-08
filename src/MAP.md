@@ -70,6 +70,8 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 
 ### Wave 3 — networking
 
+| Local in-process server | `osp-server` | done | authoritative world, bots, snapshots |
+
 | Unit | Crate | Status | Notes |
 |---|---|---|---|
 | Packet codec (AoS 0.75/0.76) | `osp-net::protocol` / `client` | done | client builders, CP437/UTF-8, exact layout |

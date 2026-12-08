@@ -1401,6 +1401,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "osp-server"
+version = "0.1.0"
+dependencies = [
+ "osp-client",
+ "osp-core",
+ "osp-net",
+]
+
+[[package]]
 name = "osp-ui"
 version = "0.1.0"
 dependencies = [
