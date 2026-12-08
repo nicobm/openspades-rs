@@ -73,6 +73,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Local in-process server | `osp-server` | done | authoritative world, snapshots |
 | Standalone ENet server | `osp-server::network` | done | peers, map download, join, 60 Hz snapshots |
 | Server binary | `osp-server` bin | done | `openspades-server --port --bots --mode` |
+| Remote client | `osp-app::session` | done | Connect menu, `--connect`, map download screen |
 | Simple bots | `src/server/bots` | done | wander, jump, fire bursts |
 | Server→client loopback | `src/server/tests` | done | snapshots applied with `WorldSync` |
 
@@ -92,7 +93,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
 | Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
-| Workspace tests | all crates | 383 passing | `cargo test --workspace -j1` |
+| Workspace tests | all crates | 388 passing | `cargo test --workspace -j1` |
 | piqueserver validation | `osp-net` probe | done | 0.75 handshake, map, join, chat (piqueserver 1.4.2) |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |

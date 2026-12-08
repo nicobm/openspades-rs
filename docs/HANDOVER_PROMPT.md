@@ -69,7 +69,7 @@ rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
 
 As of the last handover update:
 
-- **383 tests passing** with `cargo test --workspace -j1`, no warnings.
+- **388 tests passing** with `cargo test --workspace -j1`, no warnings.
 - Single-player local match with bots, CTF/TC rules, captures, rounds,
   respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
   block cursor, effects, sky, water and 3D audio.
@@ -78,16 +78,18 @@ As of the last handover update:
   join and in-game packets. See `src/game/net/examples/probe.rs`.
 - The standalone Rust server is implemented and validated against our own
   `NetClient` and probe: ENet handshake, map download, join, movement, blocks
-  and chat. The app still defaults to the in-process local server; connecting
-  the app to a remote address is the next integration step.
+  and chat.
+- The app can now join a remote server: `--connect aos://host:port:0.75` or
+  the `Connect` menu entry with an address editor, a map-download screen and
+  remote input/actions. The local match remains the offline mode.
 - The client was validated live against piqueserver 1.4.2 (0.75).
 - Damage feedback, death/limbo screen and the `Tab` scoreboard are done.
 
 ## What to do next, in order
 
-1. **Remote server flow in the app**: connect to `aos://host:port:0.75`,
-   show the map download, reuse `NetClient` + `WorldSync`, and keep the local
-   match as the offline mode.
+1. **Remote play polish**: interpolate remote world updates (jitter buffer),
+   handle mid-session map changes, broadcast shot events from the server for
+   remote audio/effects, and add team/weapon selection before join.
 2. **Local match polish**:
    - per-weapon procedural models and muzzle flash,
    - map objects/intel/checkpoint visuals,

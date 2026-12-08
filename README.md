@@ -77,7 +77,7 @@ The migration is tracked wave by wave in
 > crate, a local first-person match against bots, and a standalone ENet/UDP
 > server are implemented and tested. The client interoperates with a real
 > piqueserver 1.4.2. Advanced render passes are deferred. See `src/MAP.md` for
-> the exact state; the full workspace currently passes **383 tests**.
+> the exact state; the full workspace currently passes **388 tests**.
 
 ## 3. Features
 
@@ -95,6 +95,8 @@ The migration is tracked wave by wave in
 - Built-in server list, friends and configuration screens.
 - Standalone Rust server (`openspades-server`) over ENet/UDP with bots, CTF/TC,
   procedural maps and protocol 0.75.
+- Connect to remote 0.75 servers from the menu (`Connect`) or with `--connect`,
+  with a map-download screen; the local match remains the offline mode.
 - Cross-platform codebase; Linux is the first Rust target.
 
 ## 4. Quick start (Flatpak)
@@ -243,9 +245,14 @@ cargo run --manifest-path src/Cargo.toml -p osp-server \
 ```
 
 It prints the `aos://HOST:PORT:0.75` address and serves the procedural map,
-joins, movement, blocks, chat and 60 Hz snapshots over ENet/UDP. The client
-binary currently starts a local match; remote connection from the menu is the
-next integration step. To test the wire path now, use the probe:
+joins, movement, blocks, chat and 60 Hz snapshots over ENet/UDP. Connect the
+game to it from the menu (`Connect`) or directly:
+
+```bash
+./agent_tools/playtest.py --connect aos://127.0.0.1:32887:0.75
+```
+
+To test the raw wire path without the window, use the probe:
 
 ```bash
 cargo run --manifest-path src/Cargo.toml -p osp-net --example probe -- \
