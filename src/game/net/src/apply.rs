@@ -5,15 +5,22 @@
 //! edits and keeps CTF/TC state in sync. Transport and the map download
 //! sequence remain in the networking layer.
 
+use std::time::Instant;
+
 use osp_client::game_mode::{CtfGameMode, TcGameMode, TcTerritory};
 use osp_client::physics::{HurtType, KillType, WeaponType};
-use osp_client::{
-    Grenade, Player, Team, ToolType, World,
-};
+use osp_client::{Grenade, Player, Team, ToolType, World};
 use osp_core::error::{CoreError, CoreResult};
 use osp_core::math::{IntVector3, Vector3};
 
 use crate::server::{ModeState, ServerPacket, StateData};
+
+/// One server snapshot interval at 60 Hz. Remote transforms are interpolated
+/// over this time after each `WorldUpdate` arrives.
+const INTERPOLATION_INTERVAL: f32 = 1.0 / 60.0;
+/// Movement larger than this between snapshots is a respawn/teleport and must
+/// snap instead of sliding across the map.
+const SNAP_DISTANCE: f32 = 10.0;
 
 fn err(message: impl Into<String>) -> CoreError {
     CoreError::new("RuntimeError", message)
@@ -32,8 +39,15 @@ fn weapon_from_byte(byte: u8) -> CoreResult<WeaponType> {
 /// arrive (last known transforms and a pending block color).
 pub struct WorldSync {
     pub world: World,
+    /// Latest snapshot transform for each slot (also used to spawn players
+    /// described by `ExistingPlayer`).
     saved_positions: Vec<Vector3>,
     saved_fronts: Vec<Vector3>,
+    /// Transform from the previous snapshot, interpolated towards `saved_*`.
+    previous_positions: Vec<Vector3>,
+    previous_fronts: Vec<Vector3>,
+    /// Arrival time of the latest snapshot; `None` means "snap on next apply".
+    snapshot_times: Vec<Option<Instant>>,
     pending_block_color: IntVector3,
 }
 
@@ -44,6 +58,9 @@ impl WorldSync {
             world,
             saved_positions: vec![Vector3::zero(); slots],
             saved_fronts: vec![Vector3::zero(); slots],
+            previous_positions: vec![Vector3::zero(); slots],
+            previous_fronts: vec![Vector3::zero(); slots],
+            snapshot_times: vec![None; slots],
             pending_block_color: IntVector3::default(),
         }
     }
@@ -53,6 +70,12 @@ impl WorldSync {
     }
 
     pub fn apply(&mut self, packet: ServerPacket) -> CoreResult<()> {
+        self.apply_at(packet, Instant::now())
+    }
+
+    /// Applies a packet with an explicit arrival time, so interpolation is
+    /// testable without sleeping. [`WorldSync::apply`] passes `Instant::now()`.
+    pub fn apply_at(&mut self, packet: ServerPacket, now: Instant) -> CoreResult<()> {
         match packet {
             ServerPacket::Position(position) => {
                 if let Some(index) = self.world.local_player_index() {
@@ -72,20 +95,42 @@ impl WorldSync {
                     if index >= self.saved_positions.len() {
                         continue;
                     }
+                    let old_position = self.saved_positions[index];
+                    let old_front = self.saved_fronts[index];
+                    let had_previous =
+                        old_position != Vector3::zero() || old_front != Vector3::zero();
+
                     self.saved_positions[index] = entry.position;
                     self.saved_fronts[index] = entry.front;
 
                     if self.world.local_player_index() == Some(index) {
                         continue;
                     }
-                    let nonzero = entry.position != Vector3::zero()
-                        || entry.front != Vector3::zero();
-                    if nonzero {
-                        self.world.with_player_mut(index, |player, _| {
-                            player.set_position(entry.position);
-                            player.set_orientation(entry.front);
-                        });
+                    let nonzero =
+                        entry.position != Vector3::zero() || entry.front != Vector3::zero();
+                    if !nonzero {
+                        // A zero entry means the slot is empty; keep the last
+                        // transform until `PlayerLeft` removes the player.
+                        continue;
                     }
+
+                    let jump = (entry.position - old_position).length();
+                    if had_previous && self.snapshot_times[index].is_some() && jump <= SNAP_DISTANCE
+                    {
+                        self.previous_positions[index] = old_position;
+                        self.previous_fronts[index] = old_front;
+                    } else {
+                        // No previous snapshot, or a respawn/teleport: show the
+                        // new transform immediately instead of sliding there.
+                        self.previous_positions[index] = entry.position;
+                        self.previous_fronts[index] = entry.front;
+                    }
+                    self.snapshot_times[index] = Some(now);
+
+                    self.world.with_player_mut(index, |player, _| {
+                        player.set_position(entry.position);
+                        player.set_orientation(entry.front);
+                    });
                 }
             }
             ServerPacket::Input { player_id, input } => {
@@ -131,12 +176,14 @@ impl WorldSync {
                 position,
                 velocity,
             } => {
-                self.world.add_grenade(Grenade::new(position, velocity, fuse));
+                self.world
+                    .add_grenade(Grenade::new(position, velocity, fuse));
             }
             ServerPacket::SetTool { player_id, tool } => {
-                self.world.with_player_mut(player_id as usize, |player, world| {
-                    let _ = player.set_tool(world, tool);
-                });
+                self.world
+                    .with_player_mut(player_id as usize, |player, world| {
+                        let _ = player.set_tool(world, tool);
+                    });
             }
             ServerPacket::SetColour { player_id, color } => {
                 let index = player_id as usize;
@@ -165,11 +212,18 @@ impl WorldSync {
                     .get(index)
                     .copied()
                     .unwrap_or_else(Vector3::zero);
-                let mut player =
-                    Player::new(&self.world, player_id as i32, weapon, team as i32, position, team_color)?;
+                let mut player = Player::new(
+                    &self.world,
+                    player_id as i32,
+                    weapon,
+                    team as i32,
+                    position,
+                    team_color,
+                )?;
                 player.set_held_block_color(color);
                 player.set_tool(&mut self.world, tool)?;
                 self.world.set_player(index, Some(player))?;
+                self.reset_interpolation(index);
                 if let Some(persistent) = self.world.player_persistent_mut(index) {
                     persistent.name = name;
                     persistent.kills = kills as i32;
@@ -195,6 +249,13 @@ impl WorldSync {
                 )?;
                 player.set_position(position);
                 self.world.set_player(index, Some(player))?;
+                if let Some(saved) = self.saved_positions.get_mut(index) {
+                    *saved = position;
+                }
+                if let Some(saved) = self.saved_fronts.get_mut(index) {
+                    *saved = Vector3::zero();
+                }
+                self.reset_interpolation(index);
                 if !name.is_empty() {
                     if let Some(persistent) = self.world.player_persistent_mut(index) {
                         persistent.name = name;
@@ -223,7 +284,8 @@ impl WorldSync {
                             .map(|player| player.tool() == ToolType::Spade)
                             .unwrap_or(false);
                         if spade {
-                            self.world.with_player_mut(index, |player, _| player.got_block());
+                            self.world
+                                .with_player_mut(index, |player, _| player.got_block());
                         }
                     }
                     2 => {
@@ -307,14 +369,21 @@ impl WorldSync {
                     KillType::Fall | KillType::TeamChange | KillType::ClassChange => victim,
                     _ => killer,
                 };
-                if let Some(result) = self.world.with_player_mut(victim as usize, |player, world| {
-                    player.killed_by(world, kill_type, killer_id as i32, respawn_time as i32)
-                }) {
+                if let Some(result) =
+                    self.world
+                        .with_player_mut(victim as usize, |player, world| {
+                            player.killed_by(
+                                world,
+                                kill_type,
+                                killer_id as i32,
+                                respawn_time as i32,
+                            )
+                        })
+                {
                     result?;
                 }
                 if killer_id != victim {
-                    if let Some(persistent) = self.world.player_persistent_mut(killer_id as usize)
-                    {
+                    if let Some(persistent) = self.world.player_persistent_mut(killer_id as usize) {
                         persistent.kills += 1;
                     }
                 }
@@ -322,6 +391,13 @@ impl WorldSync {
             ServerPacket::PlayerLeft { player_id } => {
                 let index = player_id as usize;
                 self.world.set_player(index, None)?;
+                if let Some(saved) = self.saved_positions.get_mut(index) {
+                    *saved = Vector3::zero();
+                }
+                if let Some(saved) = self.saved_fronts.get_mut(index) {
+                    *saved = Vector3::zero();
+                }
+                self.reset_interpolation(index);
                 if let Some(persistent) = self.world.player_persistent_mut(index) {
                     persistent.kills = 0;
                 }
@@ -350,15 +426,17 @@ impl WorldSync {
                 }
             }
             ServerPacket::ChangeTeam { player_id, team } => {
-                self.world.with_player_mut(player_id as usize, |player, _| {
-                    player.set_team(team as i32)
-                });
+                self.world
+                    .with_player_mut(player_id as usize, |player, _| player.set_team(team as i32));
             }
             ServerPacket::ChangeWeapon { player_id, weapon } => {
                 let weapon = weapon_from_byte(weapon)?;
-                if let Some(result) = self.world.with_player_mut(player_id as usize, |player, world| {
-                    player.set_weapon_type(world, weapon)
-                }) {
+                if let Some(result) = self
+                    .world
+                    .with_player_mut(player_id as usize, |player, world| {
+                        player.set_weapon_type(world, weapon)
+                    })
+                {
                     result?;
                 }
             }
@@ -396,17 +474,18 @@ impl WorldSync {
                 {
                     if let Some(territory) = tc.territory_mut(territory_id as usize) {
                         territory.progress_base_pos = progress;
-                        territory.progress_rate = rate as f32 * osp_client::physics::TC_CAPTURE_RATE;
+                        territory.progress_rate =
+                            rate as f32 * osp_client::physics::TC_CAPTURE_RATE;
                         territory.progress_start_time = time;
                         territory.capturing_team_id = capturing_team as i32;
                     }
                 }
             }
-            ServerPacket::IntelCapture {
-                player_id,
-                winning,
-            } => {
-                let team = self.world.get_player(player_id as usize).map(|p| p.team_id());
+            ServerPacket::IntelCapture { player_id, winning } => {
+                let team = self
+                    .world
+                    .get_player(player_id as usize)
+                    .map(|p| p.team_id());
                 if let (Some(team), Some(ctf)) = (
                     team,
                     self.world
@@ -422,7 +501,10 @@ impl WorldSync {
                 }
             }
             ServerPacket::IntelPickup { player_id } => {
-                let team = self.world.get_player(player_id as usize).map(|p| p.team_id());
+                let team = self
+                    .world
+                    .get_player(player_id as usize)
+                    .map(|p| p.team_id());
                 if let (Some(team), Some(ctf)) = (
                     team,
                     self.world
@@ -434,8 +516,14 @@ impl WorldSync {
                     team.carrier = player_id as u32;
                 }
             }
-            ServerPacket::IntelDrop { player_id, position } => {
-                let team = self.world.get_player(player_id as usize).map(|p| p.team_id());
+            ServerPacket::IntelDrop {
+                player_id,
+                position,
+            } => {
+                let team = self
+                    .world
+                    .get_player(player_id as usize)
+                    .map(|p| p.team_id());
                 if let (Some(team), Some(ctf)) = (
                     team,
                     self.world
@@ -456,6 +544,56 @@ impl WorldSync {
             | ServerPacket::Unknown(_) => {}
         }
         Ok(())
+    }
+
+    /// Transform to render for a remote player at `now`.
+    ///
+    /// Between two snapshots the position is interpolated linearly and the
+    /// front with a normalized lerp, over one 60 Hz interval. Returns `None`
+    /// for the local player (prediction is authoritative) and for slots with
+    /// no remote transform to show.
+    pub fn interpolated_transform(
+        &self,
+        player_id: usize,
+        now: Instant,
+    ) -> Option<(Vector3, Vector3)> {
+        if self.world.local_player_index() == Some(player_id) {
+            return None;
+        }
+        self.world.get_player(player_id)?;
+
+        let at = self.snapshot_times.get(player_id).copied().flatten()?;
+        let current_position = *self.saved_positions.get(player_id)?;
+        let current_front = *self.saved_fronts.get(player_id)?;
+        if current_position == Vector3::zero() && current_front == Vector3::zero() {
+            return None;
+        }
+        let previous_position = *self.previous_positions.get(player_id)?;
+        let previous_front = *self.previous_fronts.get(player_id)?;
+
+        let elapsed = now.saturating_duration_since(at).as_secs_f32();
+        let alpha = (elapsed / INTERPOLATION_INTERVAL).clamp(0.0, 1.0);
+        let position = previous_position + (current_position - previous_position) * alpha;
+        let mut front = (previous_front + (current_front - previous_front) * alpha).normalize();
+        if front.length() < 0.5 {
+            // Exactly opposite fronts cancel out mid-lerp; use the newest.
+            front = current_front;
+        }
+        Some((position, front))
+    }
+
+    /// Forgets the interpolation history for a slot, so the next snapshot
+    /// snaps instead of sliding from a stale or previous occupant's transform.
+    fn reset_interpolation(&mut self, index: usize) {
+        if let Some(previous) = self.previous_positions.get_mut(index) {
+            *previous = Vector3::zero();
+        }
+        if let Some(previous) = self.previous_fronts.get_mut(index) {
+            *previous = Vector3::zero();
+        }
+        if let Some(time) = self.snapshot_times.get_mut(index) {
+            *time = None;
+        }
     }
 
     fn apply_move_object(
@@ -647,5 +785,124 @@ mod tests {
         assert_eq!(ctf.team(0).score, 2);
         assert_eq!(ctf.capture_limit, 10);
         assert!(ctf.team(1).has_intel);
+    }
+
+    fn sync_with_remote_player() -> WorldSync {
+        let mut sync = WorldSync::new(world());
+        sync.world.set_local_player_index(Some(0));
+        sync.apply(ServerPacket::ExistingPlayer {
+            player_id: 1,
+            team: 0,
+            weapon: 0,
+            tool: ToolType::Weapon,
+            kills: 0,
+            color: IntVector3::default(),
+            name: "remote".to_owned(),
+        })
+        .unwrap();
+        sync
+    }
+
+    fn snapshot(player_id: u8, position: Vector3, front: Vector3) -> ServerPacket {
+        ServerPacket::WorldUpdate(vec![crate::server::WorldUpdateEntry {
+            player_id,
+            position,
+            front,
+        }])
+    }
+
+    #[test]
+    fn interpolates_between_remote_snapshots() {
+        use std::time::Duration;
+
+        let mut sync = sync_with_remote_player();
+        let t0 = Instant::now();
+        let first = Vector3::make(10.0, 0.0, 60.0);
+        let second = Vector3::make(20.0, 0.0, 60.0);
+        sync.apply_at(snapshot(1, first, Vector3::make(1.0, 0.0, 0.0)), t0)
+            .unwrap();
+        let t1 = t0 + Duration::from_millis(5);
+        sync.apply_at(snapshot(1, second, Vector3::make(0.0, 1.0, 0.0)), t1)
+            .unwrap();
+
+        // Alpha 0: still on the previous snapshot.
+        let (position, front) = sync.interpolated_transform(1, t1).unwrap();
+        assert!((position - first).length() < 1e-4, "{position:?}");
+        assert!((front - Vector3::make(1.0, 0.0, 0.0)).length() < 1e-4);
+
+        // Alpha 0.5: halfway, with a normalized front.
+        let half = t1 + Duration::from_secs_f32(INTERPOLATION_INTERVAL * 0.5);
+        let (position, front) = sync.interpolated_transform(1, half).unwrap();
+        assert!((position - Vector3::make(15.0, 0.0, 60.0)).length() < 1e-3);
+        assert!((front.length() - 1.0).abs() < 1e-5);
+        assert!((front.x - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3);
+        assert!((front.y - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3);
+
+        // Alpha 1 (and clamped afterwards): the newest snapshot.
+        for t in [
+            t1 + Duration::from_secs_f32(INTERPOLATION_INTERVAL),
+            t1 + Duration::from_secs(10),
+        ] {
+            let (position, front) = sync.interpolated_transform(1, t).unwrap();
+            assert!((position - second).length() < 1e-4, "{position:?}");
+            assert!((front - Vector3::make(0.0, 1.0, 0.0)).length() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn large_jumps_snap_instead_of_sliding() {
+        use std::time::Duration;
+
+        let mut sync = sync_with_remote_player();
+        let t0 = Instant::now();
+        sync.apply_at(
+            snapshot(
+                1,
+                Vector3::make(10.0, 10.0, 60.0),
+                Vector3::make(1.0, 0.0, 0.0),
+            ),
+            t0,
+        )
+        .unwrap();
+        let t1 = t0 + Duration::from_millis(5);
+        let teleported = Vector3::make(200.0, 200.0, 60.0);
+        sync.apply_at(snapshot(1, teleported, Vector3::make(1.0, 0.0, 0.0)), t1)
+            .unwrap();
+
+        let (position, _) = sync.interpolated_transform(1, t1).unwrap();
+        assert!((position - teleported).length() < 1e-4, "{position:?}");
+        let (position, _) = sync
+            .interpolated_transform(
+                1,
+                t1 + Duration::from_secs_f32(INTERPOLATION_INTERVAL * 0.5),
+            )
+            .unwrap();
+        assert!((position - teleported).length() < 1e-4, "{position:?}");
+    }
+
+    #[test]
+    fn local_and_missing_players_have_no_render_transform() {
+        let mut sync = sync_with_remote_player();
+        let now = Instant::now();
+        sync.apply_at(
+            snapshot(
+                0,
+                Vector3::make(1.0, 2.0, 3.0),
+                Vector3::make(1.0, 0.0, 0.0),
+            ),
+            now,
+        )
+        .unwrap();
+        sync.apply_at(
+            snapshot(
+                1,
+                Vector3::make(10.0, 0.0, 60.0),
+                Vector3::make(1.0, 0.0, 0.0),
+            ),
+            now,
+        )
+        .unwrap();
+        assert!(sync.interpolated_transform(0, now).is_none());
+        assert!(sync.interpolated_transform(9, now).is_none());
     }
 }

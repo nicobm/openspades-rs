@@ -8,6 +8,8 @@
 //! input/actions to the server. Both expose the same read-only surface the app
 //! already uses for the HUD, camera, scoreboard and effects.
 
+use std::time::Instant;
+
 use osp_client::physics::{BlockActionType, HitType, WeaponType};
 use osp_client::{GameProperties, Grenade, Player, PlayerInput, ToolType, WeaponInput, World};
 use osp_core::error::{CoreError, CoreResult};
@@ -110,6 +112,20 @@ impl GameSession {
         match self {
             Self::Local(match_) => match_.local_player_id(),
             Self::Remote(remote) => remote.local_player_id(),
+        }
+    }
+
+    /// Render transform for a remote player, interpolated between the last two
+    /// snapshots. Returns `None` for the local player (prediction) and for
+    /// slots with no remote transform yet; callers fall back to the
+    /// authoritative `Player` transform.
+    pub fn render_transform(&self, player_id: usize) -> Option<(Vector3, Vector3)> {
+        match self {
+            Self::Local(_) => None,
+            Self::Remote(remote) => remote
+                .client
+                .world_sync()
+                .and_then(|sync| sync.interpolated_transform(player_id, Instant::now())),
         }
     }
 

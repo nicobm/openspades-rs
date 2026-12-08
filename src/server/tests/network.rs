@@ -491,4 +491,34 @@ fn two_clients_see_each_other() {
     let world = server.local_server().world();
     assert_eq!(world.get_player(first_id as usize).unwrap().team_id(), 0);
     assert_eq!(world.get_player(second_id as usize).unwrap().team_id(), 1);
+
+    // Movement and weapon input are relayed to the other client (piqueserver
+    // `broadcast_contained(..., sender=self)`), which is what plays remote
+    // shots and animations.
+    let movement = PlayerInput {
+        move_forward: true,
+        crouch: true,
+        ..PlayerInput::default()
+    };
+    let weapon = WeaponInput {
+        primary: true,
+        secondary: false,
+    };
+    clients[0].send_player_input(movement).unwrap();
+    clients[0].send_weapon_input(weapon).unwrap();
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |_, clients| {
+            clients[1]
+                .world()
+                .and_then(|world| world.get_player(first_id as usize))
+                .map(|player| player.input().move_forward && player.weapon_input().primary)
+                .unwrap_or(false)
+        }),
+        "the second client never received the first client's input/weapon input"
+    );
+
+    // The sender must not receive its own input echo.
+    let sender = clients[0].world().unwrap().get_local_player().unwrap();
+    assert!(!sender.input().move_forward);
+    assert!(!sender.weapon_input().primary);
 }

@@ -660,11 +660,25 @@ impl LocalServer {
                 self.world.with_player_mut(index, |player, world| {
                     let _ = player.set_input(world, *input);
                 });
+                // piqueserver replays movement input to every other peer so
+                // crouch/jump state and the remote weapon simulation match.
+                outcome.broadcasts_except_sender.push(ServerPacket::Input {
+                    player_id: index as u8,
+                    input: *input,
+                });
             }
             ServerPacket::WeaponInput { input, .. } => {
                 self.world.with_player_mut(index, |player, world| {
                     let _ = player.set_weapon_input(world, *input);
                 });
+                // Broadcasting weapon input lets the other clients play the
+                // remote player's shots and animations.
+                outcome
+                    .broadcasts_except_sender
+                    .push(ServerPacket::WeaponInput {
+                        player_id: index as u8,
+                        input: *input,
+                    });
             }
             ServerPacket::BlockAction {
                 action, position, ..
@@ -1158,5 +1172,58 @@ mod tests {
             )),
             "no headshot KillAction: {packets:?}"
         );
+    }
+
+    #[test]
+    fn input_packets_are_broadcast_to_other_players_only() {
+        let mut server = LocalServer::new(GameMap::new());
+        let player = server.spawn_player(0, WeaponType::Rifle, "sender").unwrap();
+
+        let input = PlayerInput {
+            move_forward: true,
+            ..Default::default()
+        };
+        let outcome = server
+            .apply_client_packet(
+                player,
+                &ServerPacket::Input {
+                    player_id: 9,
+                    input,
+                },
+            )
+            .unwrap();
+        assert!(outcome.broadcasts.is_empty(), "input must not echo");
+        assert_eq!(outcome.broadcasts_except_sender.len(), 1);
+        assert!(matches!(
+            outcome.broadcasts_except_sender[0],
+            ServerPacket::Input { player_id, input: sent }
+                if player_id == player as u8 && sent == input
+        ));
+
+        let weapon_input = WeaponInput {
+            primary: true,
+            secondary: false,
+        };
+        let outcome = server
+            .apply_client_packet(
+                player,
+                &ServerPacket::WeaponInput {
+                    player_id: 9,
+                    input: weapon_input,
+                },
+            )
+            .unwrap();
+        assert!(outcome.broadcasts.is_empty(), "weapon input must not echo");
+        assert_eq!(outcome.broadcasts_except_sender.len(), 1);
+        assert!(matches!(
+            outcome.broadcasts_except_sender[0],
+            ServerPacket::WeaponInput { player_id, input: sent }
+                if player_id == player as u8 && sent == weapon_input
+        ));
+
+        // The authoritative world still applies the input.
+        let authoritative = server.world().get_player(player as usize).unwrap();
+        assert_eq!(authoritative.input(), input);
+        assert_eq!(authoritative.weapon_input(), weapon_input);
     }
 }

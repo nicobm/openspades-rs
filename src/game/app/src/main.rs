@@ -1638,8 +1638,14 @@ impl Graphics {
             let Some(player) = world.get_player(index) else {
                 continue;
             };
-            let position = player.position();
-            let mut model = PlayerModel::new(position, player.front(), player.team_id());
+            // Remote players are drawn between their last two snapshots; the
+            // local player and slots without interpolation use the
+            // authoritative transform.
+            let (position, front) = self
+                .game
+                .render_transform(index)
+                .unwrap_or((player.position(), player.front()));
+            let mut model = PlayerModel::new(position, front, player.team_id());
             model.alive = player.is_alive();
             model.crouch = player.input().crouch;
             model.weapon = model_weapon(player.weapon_type(), player.tool());
