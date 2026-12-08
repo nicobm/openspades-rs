@@ -72,28 +72,29 @@ const AUDIO_FALLBACK_GAIN: f32 = 0.7;
 /// Display name used for the human player in local and remote matches.
 const PLAYER_NAME: &str = "Player";
 
-const TEAM_GREEN: i32 = 0;
-const TEAM_RED: i32 = 1;
+const TEAM_BLUE: i32 = 0;
+const TEAM_GREEN: i32 = 1;
 
-/// Human-readable label for a team index (`0` = Green, `1` = Red).
+/// Human-readable label for a team index (`0` = Blue, `1` = Green), matching
+/// the names the server sends in `StateData`.
 fn team_label(team: i32) -> &'static str {
-    if team == TEAM_RED { "Red" } else { "Green" }
+    if team == TEAM_GREEN { "Green" } else { "Blue" }
 }
 
 /// The team used after pressing Enter on the `Team` row.
 fn next_team(team: i32) -> i32 {
-    if team == TEAM_RED {
-        TEAM_GREEN
+    if team == TEAM_GREEN {
+        TEAM_BLUE
     } else {
-        TEAM_RED
+        TEAM_GREEN
     }
 }
 
 fn parse_team(value: &str) -> Result<i32, String> {
     match value.to_ascii_lowercase().as_str() {
+        "blue" => Ok(TEAM_BLUE),
         "green" => Ok(TEAM_GREEN),
-        "red" => Ok(TEAM_RED),
-        _ => Err(format!("--team must be green or red: {value}")),
+        _ => Err(format!("--team must be blue or green: {value}")),
     }
 }
 
@@ -140,7 +141,7 @@ fn print_help(program: &str) {
     println!("  --camera X,Y,Z,YAW,PITCH  Camera for the headless render");
     println!("  --audio-test            Play one synthesized sound and exit");
     println!("  --bots N                Bots in the local match (default 10)");
-    println!("  --team green|red         Team used for the next match (default green)");
+    println!("  --team blue|green        Team used for the next match (default blue)");
     println!("  --weapon rifle|smg|shotgun  Weapon used for the next match (default rifle)");
     println!("  --connect ADDRESS       Connect to an aos://HOST:PORT:0.75 server");
     println!();
@@ -227,7 +228,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 options.team = parse_team(
                     args.get(i)
-                        .ok_or_else(|| "--team needs green or red".to_owned())?,
+                        .ok_or_else(|| "--team needs blue or green".to_owned())?,
                 )?;
             }
             "--weapon" => {
@@ -1374,7 +1375,7 @@ impl Graphics {
     /// the loading screen.
     fn connect_to(&mut self, text: &str) -> Result<(), String> {
         let options = JoinOptions {
-            team: if self.selected_team == TEAM_RED { 1 } else { 0 },
+            team: if self.selected_team == TEAM_GREEN { 1 } else { 0 },
             weapon: self.selected_weapon,
             name: PLAYER_NAME.to_owned(),
         };
@@ -2976,20 +2977,20 @@ mod tests {
 
     #[test]
     fn cli_parses_team_and_weapon() {
-        let args: Vec<String> = ["--team", "red", "--weapon", "smg"]
+        let args: Vec<String> = ["--team", "green", "--weapon", "smg"]
             .iter()
             .map(|arg| (*arg).to_owned())
             .collect();
         let options = parse_options(&args).unwrap();
-        assert_eq!(options.team, TEAM_RED);
+        assert_eq!(options.team, TEAM_GREEN);
         assert_eq!(options.weapon, WeaponType::Smg);
-        assert_eq!(team_label(options.team), "Red");
+        assert_eq!(team_label(options.team), "Green");
         assert_eq!(weapon_label(options.weapon), "SMG");
     }
 
     #[test]
     fn invalid_team_and_weapon_are_rejected() {
-        let args = vec!["--team".to_owned(), "blue".to_owned()];
+        let args = vec!["--team".to_owned(), "purple".to_owned()];
         assert!(parse_options(&args).is_err());
         let args = vec!["--weapon".to_owned(), "laser".to_owned()];
         assert!(parse_options(&args).is_err());
@@ -2997,8 +2998,8 @@ mod tests {
 
     #[test]
     fn team_and_weapon_cycle_wrap_around() {
-        assert_eq!(next_team(TEAM_GREEN), TEAM_RED);
-        assert_eq!(next_team(TEAM_RED), TEAM_GREEN);
+        assert_eq!(next_team(TEAM_BLUE), TEAM_GREEN);
+        assert_eq!(next_team(TEAM_GREEN), TEAM_BLUE);
         assert_eq!(next_weapon(WeaponType::Rifle), WeaponType::Smg);
         assert_eq!(next_weapon(WeaponType::Smg), WeaponType::Shotgun);
         assert_eq!(next_weapon(WeaponType::Shotgun), WeaponType::Rifle);
