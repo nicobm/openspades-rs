@@ -89,6 +89,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Unit | Crate | Status | Notes |
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
+| Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |
 | Map renderer / chunks | `osp-render::terrain` | partial | one-shot voxel mesh; chunk streaming open |

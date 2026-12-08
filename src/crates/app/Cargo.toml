@@ -16,4 +16,5 @@ osp-client = { path = "../client" }
 osp-codec = { path = "../codec" }
 osp-core = { path = "../core" }
 osp-render = { path = "../render" }
+osp-server = { path = "../../server" }
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }

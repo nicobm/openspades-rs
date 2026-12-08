@@ -1309,6 +1309,7 @@ dependencies = [
  "osp-codec",
  "osp-core",
  "osp-render",
+ "osp-server",
  "winit",
 ]
 
