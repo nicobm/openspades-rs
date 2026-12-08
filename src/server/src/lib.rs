@@ -323,8 +323,23 @@ impl LocalServer {
             .iter()
             .map(|bot| self.bot_goal(bot.player_id()))
             .collect();
+        let targets: Vec<Option<Vector3>> = self
+            .bots
+            .iter()
+            .map(|bot| self.bot_target(bot.player_id()))
+            .collect();
+        let separations: Vec<Vector3> = self
+            .bots
+            .iter()
+            .map(|bot| self.bot_separation(bot.player_id()))
+            .collect();
 
-        for (bot, goal) in self.bots.iter_mut().zip(goals) {
+        for ((bot, goal), (target, separation)) in self
+            .bots
+            .iter_mut()
+            .zip(goals)
+            .zip(targets.into_iter().zip(separations))
+        {
             let index = bot.player_id() as usize;
             let position = self
                 .world
@@ -332,7 +347,7 @@ impl LocalServer {
                 .map(|player| player.position())
                 .unwrap_or_else(Vector3::zero);
             let previous_weapon = bot.weapon_input();
-            bot.update(dt, position, goal);
+            bot.update(dt, position, goal, target, separation);
             let yaw = bot.yaw();
             let input = bot.input();
             let weapon_input = bot.weapon_input();
@@ -358,6 +373,82 @@ impl LocalServer {
     /// Picks a bot objective: the enemy intel or base in CTF, the nearest
     /// neutral (then enemy) territory in TC.
     fn bot_goal(&self, player_id: i32) -> Option<Vector3> {
+        let goal = self.bot_goal_raw(player_id)?;
+        let angle = player_id as f32 * 1.7;
+        Some(goal + Vector3::make(angle.cos() * 3.0, angle.sin() * 3.0, 0.0))
+    }
+
+    /// Nearest visible enemy eye, used to aim and decide whether to fire.
+    fn bot_target(&self, player_id: i32) -> Option<Vector3> {
+        let player = self.world.get_player(player_id as usize)?;
+        if !player.is_alive() || player.is_spectator() {
+            return None;
+        }
+        let eye = player.eye();
+        let mut best: Option<(f32, usize)> = None;
+        for index in 0..self.world.num_player_slots() {
+            let Some(other) = self.world.get_player(index) else {
+                continue;
+            };
+            if index == player_id as usize
+                || !other.is_alive()
+                || other.is_spectator()
+                || other.team_id() == player.team_id()
+            {
+                continue;
+            }
+            let distance = horizontal_distance(player.position(), other.position());
+            if distance > 120.0 {
+                continue;
+            }
+            if best.map(|(best, _)| distance < best).unwrap_or(true) {
+                best = Some((distance, index));
+            }
+        }
+        let (distance, index) = best?;
+        let other = self.world.get_player(index)?;
+        let direction = (other.eye() - eye).normalize();
+        if direction.length() < 0.5 {
+            return None;
+        }
+        if let Some(map) = self.world.map() {
+            let hit = map.cast_ray2(eye, direction, distance.ceil() as i32 + 1);
+            if hit.hit && (hit.hit_pos - eye).length() < distance - 1.0 {
+                return None;
+            }
+        }
+        Some(other.eye())
+    }
+
+    /// A repulsion vector from nearby bots, so a group spreads out instead of
+    /// standing inside one voxel.
+    fn bot_separation(&self, player_id: i32) -> Vector3 {
+        let Some(player) = self.world.get_player(player_id as usize) else {
+            return Vector3::zero();
+        };
+        let position = player.position();
+        let mut push = Vector3::zero();
+        for bot in &self.bots {
+            if bot.player_id() == player_id {
+                continue;
+            }
+            let Some(other) = self.world.get_player(bot.player_id() as usize) else {
+                continue;
+            };
+            let delta = Vector3::make(
+                position.x - other.position().x,
+                position.y - other.position().y,
+                0.0,
+            );
+            let distance = delta.length();
+            if distance > 0.001 && distance < 2.2 {
+                push = push + delta * ((2.2 - distance) / distance);
+            }
+        }
+        push
+    }
+
+    fn bot_goal_raw(&self, player_id: i32) -> Option<Vector3> {
         let player = self.world.get_player(player_id as usize)?;
         let team = player.team_id();
         if !(0..2).contains(&team) {
@@ -1073,26 +1164,75 @@ mod tests {
     }
 
     #[test]
-    fn bot_shots_are_snapshotted_as_weapon_input() {
+    fn bots_stay_on_the_small_island() {
+        let mut server = LocalServer::new(GameMap::procedural_small());
+        server.spawn_default_bots(10).unwrap();
+        for _ in 0..300 {
+            server.advance(1.0 / 60.0).unwrap();
+        }
+        let map = server.world().map().unwrap();
+        for id in 0..10 {
+            let player = server.world().get_player(id).unwrap();
+            let position = player.position();
+            let mut ground = 0;
+            for z in (0..map.depth() as i32).rev() {
+                if map.is_solid(position.x as i32, position.y as i32, z) {
+                    ground = z;
+                    break;
+                }
+            }
+            assert!(
+                position.z > ground as f32 + 1.0 && position.z < ground as f32 + 3.0,
+                "bot {id} is not standing on the terrain: {position:?} ground={ground}"
+            );
+            assert!(
+                (GameMap::SMALL_MIN..GameMap::SMALL_MAX).contains(&(position.x as i32))
+                    && (GameMap::SMALL_MIN..GameMap::SMALL_MAX).contains(&(position.y as i32)),
+                "bot {id} left the island: {position:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bots_do_not_fire_without_targets() {
         let mut server = LocalServer::new(GameMap::new());
         server.add_bot(0).unwrap();
-        let mut saw_fire = false;
-        let mut saw_release = false;
         for _ in 0..600 {
             server.advance(1.0 / 60.0).unwrap();
             for packet in server.snapshot() {
-                if let ServerPacket::WeaponInput { player_id, input } = packet {
-                    assert_eq!(player_id, 0);
-                    if input.primary {
-                        saw_fire = true;
-                    } else if saw_fire {
-                        saw_release = true;
-                    }
+                if let ServerPacket::WeaponInput { input, .. } = packet {
+                    assert!(!input.primary, "a bot fired at the air");
                 }
             }
         }
-        assert!(saw_fire, "the bot never fired");
-        assert!(saw_release, "the bot never released the trigger");
+    }
+
+    #[test]
+    fn bots_fire_at_visible_enemies() {
+        let mut server = LocalServer::new(GameMap::new());
+        let a = server.add_bot(0).unwrap();
+        let b = server.add_bot(1).unwrap();
+        server
+            .world_mut()
+            .with_player_mut(a as usize, |player, _| {
+                player.set_position(Vector3::make(240.0, 240.0, 1.5));
+            });
+        server
+            .world_mut()
+            .with_player_mut(b as usize, |player, _| {
+                player.set_position(Vector3::make(262.0, 240.0, 1.5));
+            });
+
+        let mut saw_fire = false;
+        for _ in 0..300 {
+            server.advance(1.0 / 60.0).unwrap();
+            for packet in server.snapshot() {
+                if let ServerPacket::WeaponInput { input, .. } = packet {
+                    saw_fire |= input.primary;
+                }
+            }
+        }
+        assert!(saw_fire, "two facing bots never fired");
     }
 
     #[test]
