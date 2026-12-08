@@ -90,11 +90,12 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
 | Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
-| Workspace tests | all crates | 286 passing | `cargo test --workspace -j1` |
+| Workspace tests | all crates | 298 passing | `cargo test --workspace -j1` |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |
 | Map renderer / chunks | `osp-render::terrain` | partial | one-shot voxel mesh; chunk streaming open |
-| Model / sprite renderers | `osp-render` | open | |
+| Player/weapon models | `osp-render::models` | done | procedural humanoid + viewmodel |
+| Map renderer / chunks | `osp-render::terrain` | done | 32x32 chunks, dirty rebuild | |
 | Post-processing filters | `osp-render` | open | SSAO, bloom, FXAA, DoF, lens, fog |
 | Shadow renderers | `osp-render` | open | basic/sparse/radiosity |
 

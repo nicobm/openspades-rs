@@ -75,7 +75,7 @@ The migration is tracked wave by wave in
 > (`World`/`Player`/`Weapon`), the wgpu renderer, procedural audio, the Rust UI
 > crate and a local first-person match against bots are implemented and tested.
 > Networking and the advanced render passes are next. See `src/MAP.md` for the
-> exact state; the full workspace currently passes **286 tests**.
+> exact state; the full workspace currently passes **298 tests**.
 
 ## 3. Features
 
