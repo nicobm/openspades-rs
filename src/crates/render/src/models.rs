@@ -2,15 +2,17 @@
 //!
 //! The project bundles no assets, so every model here is generated in Rust from
 //! boxes (voxels). A player is a head, torso, two arms and two legs; the legs and
-//! arms swing with a walk phase, and a simple weapon box sits in front of the
-//! torso. Team colors come from [`team_color`], the head uses a distinct skin
-//! tone, and dead players lie on the ground.
+//! arms swing with a walk phase, and a weapon/tool differs per [`WeaponKind`]
+//! (rifle, SMG, shotgun, spade, block, grenade). Team colors come from
+//! [`team_color`], the head uses a distinct skin tone, and dead players lie on
+//! the ground.
 //!
 //! The same vertex layout as the terrain (`position` + shaded `color`) is used,
 //! so one small pipeline draws every model. [`PlayerModelRenderer`] rebuilds one
 //! dynamic vertex/index buffer per frame for all visible players, draws them
 //! against the terrain depth buffer, and draws a first-person viewmodel with its
-//! own projection.
+//! own projection. [`viewmodel_muzzle`] reports where the first-person barrel
+//! ends, which the app uses to place the muzzle flash.
 //!
 //! Everything above the GPU buffer creation is pure data: mesh generation and
 //! its tests never touch `wgpu`.
@@ -133,7 +135,12 @@ const GUNMETAL: [f32; 3] = [0.20, 0.21, 0.24];
 const GUN_ACCENT: [f32; 3] = [0.36, 0.37, 0.40];
 const BLADE: [f32; 3] = [0.64, 0.66, 0.70];
 const HANDLE: [f32; 3] = [0.45, 0.30, 0.16];
+const WOOD: [f32; 3] = [0.52, 0.34, 0.18];
+const SMG_POLYMER: [f32; 3] = [0.16, 0.19, 0.23];
+const RIFLE_STOCK: [f32; 3] = [0.27, 0.28, 0.31];
+const BLOCK_BODY: [f32; 3] = [0.72, 0.68, 0.56];
 const GRENADE_GREEN: [f32; 3] = [0.24, 0.34, 0.22];
+const GRENADE_CAP: [f32; 3] = [0.48, 0.49, 0.52];
 
 /// Team color for `team_id` (0 blue, 1 green, anything else neutral gray).
 pub fn team_color(team_id: i32) -> [f32; 3] {
@@ -610,113 +617,185 @@ pub fn build_viewmodel_posed(kind: WeaponKind, pose: &ViewmodelPose) -> ModelMes
 
     match kind {
         WeaponKind::Rifle => {
-            // Receiver, barrel, magazine and a small sight.
+            // Long receiver, thin barrel, a deep magazine, a shoulder stock and
+            // a small iron sight: the tallest, longest gun in silhouette.
             push_box(
                 &mut mesh,
                 &xf,
-                [0.17, -0.23, -0.64],
-                [0.31, -0.09, -0.22],
+                [0.17, -0.23, -0.66],
+                [0.31, -0.09, -0.24],
                 metal,
             );
             push_box(
                 &mut mesh,
                 &xf,
-                [0.22, -0.17, -0.98],
-                [0.26, -0.13, -0.64],
+                [0.225, -0.17, -1.04],
+                [0.265, -0.13, -0.66],
                 GUN_ACCENT,
             );
             push_box(
                 &mut mesh,
                 &xf,
-                [0.20, -0.36, -0.52],
-                [0.28, -0.23, -0.40],
+                [0.195, -0.40, -0.50],
+                [0.285, -0.23, -0.38],
                 metal,
             );
             push_box(
                 &mut mesh,
                 &xf,
-                [0.22, -0.09, -0.50],
-                [0.26, -0.04, -0.44],
+                [0.185, -0.24, -0.24],
+                [0.295, -0.11, -0.10],
+                RIFLE_STOCK,
+            );
+            push_box(
+                &mut mesh,
+                &xf,
+                [0.225, -0.06, -0.48],
+                [0.265, -0.01, -0.42],
                 GUN_ACCENT,
             );
         }
         WeaponKind::Smg => {
+            // Compact polymer body, short barrel, long curved magazine and a
+            // folded wire stock: much shorter than the rifle, with a taller mag.
             push_box(
                 &mut mesh,
                 &xf,
-                [0.17, -0.23, -0.56],
-                [0.31, -0.09, -0.22],
-                metal,
+                [0.17, -0.22, -0.54],
+                [0.31, -0.08, -0.24],
+                SMG_POLYMER,
             );
             push_box(
                 &mut mesh,
                 &xf,
-                [0.22, -0.18, -0.80],
-                [0.26, -0.14, -0.56],
+                [0.23, -0.17, -0.72],
+                [0.27, -0.13, -0.54],
                 GUN_ACCENT,
             );
             push_box(
                 &mut mesh,
                 &xf,
-                [0.20, -0.36, -0.48],
-                [0.28, -0.23, -0.36],
+                [0.20, -0.42, -0.50],
+                [0.28, -0.22, -0.36],
                 metal,
+            );
+            push_box(
+                &mut mesh,
+                &xf,
+                [0.19, -0.24, -0.24],
+                [0.29, -0.11, -0.14],
+                SMG_POLYMER,
             );
         }
         WeaponKind::Shotgun => {
+            // Wooden stock and pump around a thick, very long barrel: the
+            // longest viewmodel, the widest bore.
             push_box(
                 &mut mesh,
                 &xf,
-                [0.16, -0.24, -0.58],
-                [0.32, -0.08, -0.20],
-                HANDLE,
+                [0.16, -0.27, -0.46],
+                [0.32, -0.09, -0.16],
+                WOOD,
             );
             push_box(
                 &mut mesh,
                 &xf,
-                [0.20, -0.18, -1.00],
-                [0.28, -0.12, -0.58],
+                [0.18, -0.24, -0.64],
+                [0.30, -0.10, -0.46],
                 metal,
+            );
+            push_box(
+                &mut mesh,
+                &xf,
+                [0.205, -0.19, -1.10],
+                [0.295, -0.11, -0.64],
+                GUN_ACCENT,
+            );
+            push_box(
+                &mut mesh,
+                &xf,
+                [0.195, -0.28, -0.88],
+                [0.305, -0.18, -0.70],
+                WOOD,
             );
         }
         WeaponKind::Spade => {
+            // A long thin handle ending in a broad blade: no barrel at all.
             push_box(
                 &mut mesh,
                 &xf,
-                [0.24, -0.44, -0.56],
-                [0.30, -0.10, -0.50],
+                [0.24, -0.50, -0.56],
+                [0.28, -0.10, -0.50],
                 HANDLE,
             );
             push_box(
                 &mut mesh,
                 &xf,
-                [0.15, -0.68, -0.60],
-                [0.39, -0.44, -0.52],
+                [0.15, -0.82, -0.62],
+                [0.39, -0.50, -0.52],
                 BLADE,
             );
         }
         WeaponKind::Block => {
+            // A single held cube: the only model with a square silhouette.
             push_box(
                 &mut mesh,
                 &xf,
-                [0.16, -0.38, -0.62],
+                [0.16, -0.40, -0.64],
                 [0.40, -0.14, -0.38],
-                scaled(NEUTRAL_TEAM, 0.9),
+                BLOCK_BODY,
             );
         }
         WeaponKind::Grenade => {
+            // A small green body with a gray top cap and a lever: tiny, round
+            // and clearly different from every gun.
             push_box(
                 &mut mesh,
                 &xf,
-                [0.19, -0.34, -0.58],
-                [0.31, -0.22, -0.46],
+                [0.20, -0.38, -0.58],
+                [0.30, -0.26, -0.46],
                 GRENADE_GREEN,
+            );
+            push_box(
+                &mut mesh,
+                &xf,
+                [0.225, -0.26, -0.545],
+                [0.275, -0.205, -0.495],
+                GRENADE_CAP,
+            );
+            push_box(
+                &mut mesh,
+                &xf,
+                [0.28, -0.34, -0.55],
+                [0.305, -0.22, -0.51],
+                GUN_ACCENT,
             );
         }
         WeaponKind::None => {}
     }
 
     mesh
+}
+
+/// View-space position of the first-person muzzle (the forward end of the
+/// barrel), or `None` for tools that do not fire a bullet.
+///
+/// View space is X right, Y up, -Z forward, matching [`build_viewmodel`]. The
+/// app projects this point into the world to place the muzzle flash.
+pub fn viewmodel_muzzle(kind: WeaponKind) -> Option<[f32; 3]> {
+    match kind {
+        WeaponKind::Rifle => Some([0.245, -0.15, -1.04]),
+        WeaponKind::Smg => Some([0.250, -0.15, -0.72]),
+        WeaponKind::Shotgun => Some([0.250, -0.15, -1.10]),
+        WeaponKind::Spade | WeaponKind::Block | WeaponKind::Grenade | WeaponKind::None => None,
+    }
+}
+
+/// Like [`viewmodel_muzzle`], but with a [`ViewmodelPose`] applied so the flash
+/// follows bob, sway and recoil exactly like the gun.
+pub fn viewmodel_muzzle_posed(kind: WeaponKind, pose: &ViewmodelPose) -> Option<[f32; 3]> {
+    let muzzle = viewmodel_muzzle(kind)?;
+    Some(viewmodel_transform(pose).apply(muzzle))
 }
 
 // ---------------------------------------------------------------------------
@@ -1240,6 +1319,138 @@ mod tests {
         assert_ne!(rifle, shotgun);
         let spade = build_viewmodel(WeaponKind::Spade);
         assert_ne!(rifle, spade);
+    }
+
+    fn mesh_bounds(mesh: &ModelMesh) -> ([f32; 3], [f32; 3]) {
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for vertex in &mesh.vertices {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(vertex.position[axis]);
+                max[axis] = max[axis].max(vertex.position[axis]);
+            }
+        }
+        (min, max)
+    }
+
+    #[test]
+    fn each_weapon_has_a_distinct_silhouette() {
+        let kinds = [
+            WeaponKind::Rifle,
+            WeaponKind::Smg,
+            WeaponKind::Shotgun,
+            WeaponKind::Spade,
+            WeaponKind::Block,
+            WeaponKind::Grenade,
+        ];
+        for (index, kind) in kinds.iter().enumerate() {
+            let mesh = build_viewmodel(*kind);
+            let (min, max) = mesh_bounds(&mesh);
+            let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+            for other in &kinds[index + 1..] {
+                let other_mesh = build_viewmodel(*other);
+                let (other_min, other_max) = mesh_bounds(&other_mesh);
+                let other_size = [
+                    other_max[0] - other_min[0],
+                    other_max[1] - other_min[1],
+                    other_max[2] - other_min[2],
+                ];
+                let same_count = mesh.vertices.len() == other_mesh.vertices.len();
+                let size_diff = (0..3)
+                    .map(|axis| (size[axis] - other_size[axis]).abs())
+                    .fold(0.0, f32::max);
+                let min_diff = (0..3)
+                    .map(|axis| (min[axis] - other_min[axis]).abs())
+                    .fold(0.0, f32::max);
+                assert!(
+                    !same_count || size_diff > 1e-3 || min_diff > 1e-3,
+                    "{kind:?} and {other:?} have the same silhouette"
+                );
+            }
+        }
+
+        // The rifle, SMG and shotgun differ in length, magazine depth and body
+        // color; each is built from a different number of boxes.
+        let rifle = build_viewmodel(WeaponKind::Rifle);
+        let smg = build_viewmodel(WeaponKind::Smg);
+        let shotgun = build_viewmodel(WeaponKind::Shotgun);
+        assert_eq!(rifle.vertices.len(), 5 * VERTICES_PER_BOX);
+        assert_eq!(smg.vertices.len(), 4 * VERTICES_PER_BOX);
+        assert_eq!(shotgun.vertices.len(), 4 * VERTICES_PER_BOX);
+        let rifle_depth = mesh_bounds(&rifle).0[2];
+        let smg_depth = mesh_bounds(&smg).0[2];
+        let shotgun_depth = mesh_bounds(&shotgun).0[2];
+        assert!(shotgun_depth < rifle_depth && rifle_depth < smg_depth);
+    }
+
+    #[test]
+    fn each_weapon_uses_distinct_colors() {
+        let smg = build_viewmodel(WeaponKind::Smg);
+        let shotgun = build_viewmodel(WeaponKind::Shotgun);
+        let block = build_viewmodel(WeaponKind::Block);
+        let grenade = build_viewmodel(WeaponKind::Grenade);
+        let has_color = |mesh: &ModelMesh, color: [f32; 3]| {
+            mesh.vertices.iter().any(|vertex| {
+                BOX_FACES.iter().any(|face| {
+                    (0..3).all(|axis| (vertex.color[axis] - color[axis] * face.shade).abs() < 1e-3)
+                })
+            })
+        };
+        // The SMG body is polymer, the shotgun has wooden furniture and the
+        // block/grenade use their own tones.
+        assert!(has_color(&smg, SMG_POLYMER));
+        assert!(has_color(&shotgun, WOOD));
+        assert!(has_color(&block, BLOCK_BODY));
+        assert!(has_color(&grenade, GRENADE_GREEN));
+        assert_ne!(SMG_POLYMER, WOOD);
+    }
+
+    #[test]
+    fn only_firearms_report_a_muzzle_position() {
+        for kind in [WeaponKind::Rifle, WeaponKind::Smg, WeaponKind::Shotgun] {
+            let muzzle = viewmodel_muzzle(kind).expect("firearm has a muzzle");
+            assert!(muzzle[2] < 0.0);
+            // The muzzle sits at the forward end of the built mesh.
+            let mesh = build_viewmodel(kind);
+            let min_z = mesh
+                .vertices
+                .iter()
+                .map(|v| v.position[2])
+                .fold(f32::MAX, f32::min);
+            assert!(
+                (muzzle[2] - min_z).abs() < 1e-3,
+                "{kind:?} muzzle {muzzle:?}"
+            );
+        }
+        for kind in [
+            WeaponKind::Spade,
+            WeaponKind::Block,
+            WeaponKind::Grenade,
+            WeaponKind::None,
+        ] {
+            assert!(viewmodel_muzzle(kind).is_none());
+        }
+    }
+
+    #[test]
+    fn posed_muzzle_follows_the_viewmodel_pose() {
+        let rest = viewmodel_muzzle_posed(WeaponKind::Rifle, &ViewmodelPose::default())
+            .expect("rifle muzzle");
+        assert_eq!(rest, viewmodel_muzzle(WeaponKind::Rifle).unwrap());
+
+        let pose = ViewmodelPose {
+            bob: 1.7,
+            sway: 1.0,
+            recoil: 1.0,
+            reload: 1.0,
+            crouch: 1.0,
+        };
+        let posed = viewmodel_muzzle_posed(WeaponKind::Rifle, &pose).expect("rifle muzzle");
+        assert!(
+            (0..3).any(|axis| (rest[axis] - posed[axis]).abs() > 1e-4),
+            "pose must move the muzzle"
+        );
+        assert!(posed[2] < 0.0 && posed[2] > -1.5);
     }
 
     #[test]

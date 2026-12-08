@@ -19,12 +19,14 @@ pub use camera::Camera;
 pub use device::Gpu;
 pub use effects::{
     CURSOR_COLOR, CURSOR_HIGHLIGHT_COLOR, EffectInstance, EffectMesh, EffectRenderer, EffectVertex,
-    block_axes, block_cursor, build_effect_mesh,
+    MUZZLE_FLASH_COLOR, MUZZLE_FLASH_LIFETIME, MUZZLE_FLASH_SIZE, MuzzleFlash, block_axes,
+    block_cursor, build_effect_mesh, build_effect_meshes, muzzle_flash,
 };
 pub use headless::{HeadlessImage, render as render_headless};
 pub use models::{
     ModelMesh, ModelVertex, PlayerModel, PlayerModelRenderer, ViewmodelPose, WeaponKind,
     build_player_mesh, build_player_model, build_viewmodel, build_viewmodel_posed, team_color,
+    viewmodel_muzzle, viewmodel_muzzle_posed,
 };
 pub use overlay::OverlayRenderer;
 pub use renderer::Renderer;

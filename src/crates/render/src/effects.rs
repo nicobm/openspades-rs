@@ -1,5 +1,5 @@
-//! Short-lived client effects: bullet tracers, casings, particles, smoke and
-//! falling block chunks.
+//! Short-lived client effects: bullet tracers, casings, particles, smoke,
+//! falling block chunks and the first-person muzzle flash.
 //!
 //! The renderer builds one triangle mesh per frame from a list of
 //! [`EffectInstance`]s. The instances are deliberately independent of
@@ -7,14 +7,21 @@
 //! `Particle`, `Smoke`, `FallingBlock`) into plain positions, sizes and colors,
 //! and the pure geometry builder can be tested without a GPU.
 //!
-//! One dynamic vertex/index buffer is reused across frames and grown on
-//! demand. The pipeline uses straight alpha blending and tests depth without
-//! writing it, so effects are occluded by the world but do not hide each other.
+//! Two dynamic vertex/index buffers are reused across frames and grown on
+//! demand: one for straight-alpha effects and one for additive effects (the
+//! muzzle flash). The alpha pipeline tests depth without writing it, so effects
+//! are occluded by the world but do not hide each other. The additive pipeline
+//! uses the same depth rules and adds its color to the frame.
 //!
 //! [`EffectInstance::BlockCursor`] is the block-placement preview: a thin
 //! outline cube around the target cell plus a translucent highlight on the
 //! shared face of the hit block. It goes through the same pass, so it inherits
 //! the alpha blend, depth test and missing depth writes described above.
+//!
+//! [`MuzzleFlash`] is the tiny state machine behind
+//! [`EffectInstance::MuzzleFlash`]: the app spawns one with [`muzzle_flash`] on
+//! a local weapon-fire event, advances it every frame, and it expires after
+//! [`MUZZLE_FLASH_LIFETIME`] seconds.
 
 use osp_core::math::Matrix4;
 
@@ -29,6 +36,16 @@ pub const INDICES_PER_QUAD: usize = 6;
 pub const TRACER_QUADS: usize = 2;
 /// A smoke puff is a cross of two vertical quads.
 pub const SMOKE_QUADS: usize = 2;
+/// A muzzle flash is a cross of three axis-aligned quads, so it reads as a
+/// volume from any viewing angle.
+pub const MUZZLE_FLASH_QUADS: usize = 3;
+/// Default lifetime of a muzzle flash, in seconds. Short enough to read as a
+/// spark rather than a lamp.
+pub const MUZZLE_FLASH_LIFETIME: f32 = 0.07;
+/// Default half-size of the muzzle flash quads, in world units.
+pub const MUZZLE_FLASH_SIZE: f32 = 0.085;
+/// Default additive muzzle-flash color (warm yellow-white).
+pub const MUZZLE_FLASH_COLOR: [f32; 4] = [1.0, 0.82, 0.35, 0.95];
 /// Particles are tiny octahedra: visible from every direction without a camera.
 pub const SPRITE_VERTICES: usize = 6;
 pub const SPRITE_INDICES: usize = 24;
@@ -98,6 +115,13 @@ pub enum EffectInstance {
         size: f32,
         color: [f32; 4],
     },
+    /// A short-lived additive flash at a gun muzzle. Drawn through the
+    /// additive pipeline, so it brightens whatever is behind it.
+    MuzzleFlash {
+        position: [f32; 3],
+        size: f32,
+        color: [f32; 4],
+    },
     /// An oriented voxel box (falling block chunk).
     Block {
         center: [f32; 3],
@@ -127,12 +151,97 @@ impl EffectInstance {
             EffectInstance::Tracer { .. } | EffectInstance::Smoke { .. } => TRACER_QUADS * 2,
             EffectInstance::Sprite { .. } => SPRITE_INDICES / 3,
             EffectInstance::Block { .. } => BLOCK_FACES * 2,
+            EffectInstance::MuzzleFlash { .. } => MUZZLE_FLASH_QUADS * 2,
             EffectInstance::BlockCursor { normal, .. } => {
                 let highlight = if normal == &[0, 0, 0] { 0 } else { 1 };
                 (CURSOR_EDGE_QUADS + highlight) * 2
             }
         }
     }
+
+    /// Whether this instance belongs to the additive pass.
+    pub fn is_additive(&self) -> bool {
+        matches!(self, EffectInstance::MuzzleFlash { .. })
+    }
+}
+
+/// State of one short-lived additive muzzle flash.
+///
+/// The app keeps one of these for the local player, spawns it with
+/// [`muzzle_flash`] on a weapon-fire event, calls [`MuzzleFlash::advance`] each
+/// frame and pushes [`MuzzleFlash::instance`] into the effect list while it is
+/// alive. The type is plain data, so spawn/expiry can be tested without a GPU.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MuzzleFlash {
+    /// World-space centre of the flash.
+    pub position: [f32; 3],
+    /// Half-size at spawn; it expands slightly as the flash fades.
+    pub size: f32,
+    /// Straight-alpha color, including the base alpha.
+    pub color: [f32; 4],
+    /// Total lifetime in seconds.
+    pub lifetime: f32,
+    /// Seconds elapsed since spawn.
+    pub age: f32,
+}
+
+impl MuzzleFlash {
+    /// Spawns a default flash at `position` with `size`.
+    pub fn new(position: [f32; 3], size: f32) -> Self {
+        Self {
+            position,
+            size: size.max(0.0),
+            color: MUZZLE_FLASH_COLOR,
+            lifetime: MUZZLE_FLASH_LIFETIME,
+            age: 0.0,
+        }
+    }
+
+    /// Overrides the color while keeping the default lifetime.
+    pub fn with_color(mut self, color: [f32; 4]) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Advances the flash clock. Negative or zero deltas are ignored.
+    pub fn advance(&mut self, dt: f32) {
+        if dt > 0.0 {
+            self.age += dt;
+        }
+    }
+
+    /// Whether the flash has outlived its lifetime (or was given none).
+    pub fn is_expired(&self) -> bool {
+        self.lifetime <= 0.0 || self.age >= self.lifetime
+    }
+
+    /// Remaining alpha in `0..=1`, zero once expired.
+    pub fn alpha(&self) -> f32 {
+        if self.is_expired() {
+            0.0
+        } else {
+            (self.color[3] * (1.0 - self.age / self.lifetime)).clamp(0.0, 1.0)
+        }
+    }
+
+    /// The renderer instance for the current age, or `None` when expired.
+    /// The flash expands slightly and fades as it ages.
+    pub fn instance(&self) -> Option<EffectInstance> {
+        if self.is_expired() {
+            return None;
+        }
+        let t = (self.age / self.lifetime).clamp(0.0, 1.0);
+        Some(EffectInstance::MuzzleFlash {
+            position: self.position,
+            size: self.size * (1.0 + 0.35 * t),
+            color: [self.color[0], self.color[1], self.color[2], self.alpha()],
+        })
+    }
+}
+
+/// Spawn helper for a default muzzle flash at `position`.
+pub fn muzzle_flash(position: [f32; 3], size: f32) -> MuzzleFlash {
+    MuzzleFlash::new(position, size)
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +402,28 @@ fn push_smoke(mesh: &mut EffectMesh, center: [f32; 3], size: f32, color: [f32; 4
         ],
         color,
     );
+}
+
+fn push_muzzle_flash(mesh: &mut EffectMesh, center: [f32; 3], size: f32, color: [f32; 4]) {
+    let s = size.max(0.0);
+    let x = [s, 0.0, 0.0];
+    let y = [0.0, s, 0.0];
+    let z = [0.0, 0.0, s];
+
+    // Three axis-aligned quads (XY, XZ, YZ) crossing at the centre: a
+    // camera-independent spark that is visible from any angle.
+    for (u, v) in [(x, y), (x, z), (y, z)] {
+        push_quad(
+            mesh,
+            [
+                sub(sub(center, u), v),
+                sub(add(center, u), v),
+                add(add(center, u), v),
+                add(sub(center, u), v),
+            ],
+            color,
+        );
+    }
 }
 
 /// The six cube faces in local `[-1, 1]` space with per-face shading.
@@ -471,42 +602,67 @@ pub fn block_cursor(block: [i32; 3], normal: [i32; 3]) -> Option<EffectInstance>
     })
 }
 
+/// Appends one instance to `mesh`.
+fn push_effect_instance(mesh: &mut EffectMesh, effect: &EffectInstance) {
+    match effect {
+        EffectInstance::Tracer {
+            start,
+            end,
+            width,
+            color,
+        } => push_tracer(mesh, *start, *end, *width, *color),
+        EffectInstance::Sprite {
+            position,
+            size,
+            color,
+        } => push_sprite(mesh, *position, *size, *color),
+        EffectInstance::Smoke {
+            position,
+            size,
+            color,
+        } => push_smoke(mesh, *position, *size, *color),
+        EffectInstance::MuzzleFlash {
+            position,
+            size,
+            color,
+        } => push_muzzle_flash(mesh, *position, *size, *color),
+        EffectInstance::Block {
+            center,
+            half_extents,
+            axes,
+            color,
+        } => push_block(mesh, *center, *half_extents, *axes, *color),
+        EffectInstance::BlockCursor {
+            block,
+            normal,
+            color,
+            highlight,
+        } => push_block_cursor(mesh, *block, *normal, *color, *highlight),
+    }
+}
+
 /// Builds the whole effect mesh for a frame. Empty input yields an empty mesh.
 pub fn build_effect_mesh(effects: &[EffectInstance]) -> EffectMesh {
     let mut mesh = EffectMesh::default();
     for effect in effects {
-        match effect {
-            EffectInstance::Tracer {
-                start,
-                end,
-                width,
-                color,
-            } => push_tracer(&mut mesh, *start, *end, *width, *color),
-            EffectInstance::Sprite {
-                position,
-                size,
-                color,
-            } => push_sprite(&mut mesh, *position, *size, *color),
-            EffectInstance::Smoke {
-                position,
-                size,
-                color,
-            } => push_smoke(&mut mesh, *position, *size, *color),
-            EffectInstance::Block {
-                center,
-                half_extents,
-                axes,
-                color,
-            } => push_block(&mut mesh, *center, *half_extents, *axes, *color),
-            EffectInstance::BlockCursor {
-                block,
-                normal,
-                color,
-                highlight,
-            } => push_block_cursor(&mut mesh, *block, *normal, *color, *highlight),
-        }
+        push_effect_instance(&mut mesh, effect);
     }
     mesh
+}
+
+/// Splits effects into the straight-alpha mesh and the additive mesh drawn by
+/// the two effect pipelines. Empty input yields two empty meshes.
+pub fn build_effect_meshes(effects: &[EffectInstance]) -> (EffectMesh, EffectMesh) {
+    let mut alpha = EffectMesh::default();
+    let mut additive = EffectMesh::default();
+    for effect in effects {
+        if effect.is_additive() {
+            push_effect_instance(&mut additive, effect);
+        } else {
+            push_effect_instance(&mut alpha, effect);
+        }
+    }
+    (alpha, additive)
 }
 
 /// Extracts orthonormal box axes from a model matrix.
@@ -525,16 +681,169 @@ pub fn block_axes(matrix: &Matrix4) -> [[f32; 3]; 3] {
 // GPU renderer
 // ---------------------------------------------------------------------------
 
-/// Draws every effect with one dynamic vertex/index buffer.
-pub struct EffectRenderer {
-    pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+/// Dynamic vertex/index buffers for one effect blend mode.
+#[derive(Default)]
+struct EffectBuffers {
     vertex_buffer: Option<wgpu::Buffer>,
     index_buffer: Option<wgpu::Buffer>,
     vertex_capacity: u64,
     index_capacity: u64,
     index_count: u32,
+}
+
+impl EffectBuffers {
+    /// Uploads `mesh`, growing the buffers when needed. Empty input records no
+    /// draw and leaves the previous buffers allocated for reuse.
+    fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &EffectMesh,
+        label: &str,
+    ) {
+        if mesh.is_empty() {
+            self.index_count = 0;
+            return;
+        }
+
+        let vertex_bytes = bytemuck::cast_slice(&mesh.vertices);
+        let index_bytes = bytemuck::cast_slice(&mesh.indices);
+
+        if self.vertex_buffer.is_none() || vertex_bytes.len() as u64 > self.vertex_capacity {
+            let size = (vertex_bytes.len() as u64).next_power_of_two().max(1024);
+            self.vertex_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.vertex_capacity = size;
+        }
+        if self.index_buffer.is_none() || index_bytes.len() as u64 > self.index_capacity {
+            let size = (index_bytes.len() as u64).next_power_of_two().max(1024);
+            self.index_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.index_capacity = size;
+        }
+
+        if let Some(buffer) = self.vertex_buffer.as_ref() {
+            queue.write_buffer(buffer, 0, vertex_bytes);
+        }
+        if let Some(buffer) = self.index_buffer.as_ref() {
+            queue.write_buffer(buffer, 0, index_bytes);
+        }
+        self.index_count = mesh.indices.len() as u32;
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let (Some(vertex_buffer), Some(index_buffer)) =
+            (self.vertex_buffer.as_ref(), self.index_buffer.as_ref())
+        else {
+            return;
+        };
+        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.index_count, 0, 0..1);
+    }
+}
+
+/// Additive blend: the source is scaled by its alpha and added to the frame.
+const fn additive_blend() -> wgpu::BlendState {
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    }
+}
+
+/// Creates one effects pipeline with the shared vertex layout, depth rules and
+/// shader; only the color blend differs between alpha and additive.
+fn create_effect_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    blend: wgpu::BlendState,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<EffectVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    },
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x4,
+                        offset: 12,
+                        shader_location: 1,
+                    },
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        // Depth-tested but not depth-written: transparent effects must not
+        // hide each other, yet the world still occludes them.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Draws every effect with two dynamic vertex/index buffers (alpha and
+/// additive).
+pub struct EffectRenderer {
+    pipeline: wgpu::RenderPipeline,
+    additive_pipeline: wgpu::RenderPipeline,
+    uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    alpha: EffectBuffers,
+    additive: EffectBuffers,
 }
 
 impl EffectRenderer {
@@ -579,72 +888,30 @@ impl EffectRenderer {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("effects pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<EffectVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x3,
-                            offset: 0,
-                            shader_location: 0,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x4,
-                            offset: 12,
-                            shader_location: 1,
-                        },
-                    ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            // Depth-tested but not depth-written: transparent effects must not
-            // hide each other, yet the world still occludes them.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = create_effect_pipeline(
+            device,
+            &shader,
+            &pipeline_layout,
+            format,
+            wgpu::BlendState::ALPHA_BLENDING,
+            "effects alpha pipeline",
+        );
+        let additive_pipeline = create_effect_pipeline(
+            device,
+            &shader,
+            &pipeline_layout,
+            format,
+            additive_blend(),
+            "effects additive pipeline",
+        );
 
         Self {
             pipeline,
+            additive_pipeline,
             uniform_buffer,
             bind_group,
-            vertex_buffer: None,
-            index_buffer: None,
-            vertex_capacity: 0,
-            index_capacity: 0,
-            index_count: 0,
+            alpha: EffectBuffers::default(),
+            additive: EffectBuffers::default(),
         }
     }
 
@@ -656,47 +923,16 @@ impl EffectRenderer {
         queue: &wgpu::Queue,
         effects: &[EffectInstance],
     ) {
-        let mesh = build_effect_mesh(effects);
-        if mesh.is_empty() {
-            self.index_count = 0;
-            return;
-        }
-
-        let vertex_bytes = bytemuck::cast_slice(&mesh.vertices);
-        let index_bytes = bytemuck::cast_slice(&mesh.indices);
-
-        if self.vertex_buffer.is_none() || vertex_bytes.len() as u64 > self.vertex_capacity {
-            let size = (vertex_bytes.len() as u64).next_power_of_two().max(1024);
-            self.vertex_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("effects vertices"),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            self.vertex_capacity = size;
-        }
-        if self.index_buffer.is_none() || index_bytes.len() as u64 > self.index_capacity {
-            let size = (index_bytes.len() as u64).next_power_of_two().max(1024);
-            self.index_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("effects indices"),
-                size,
-                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            self.index_capacity = size;
-        }
-
-        if let Some(buffer) = self.vertex_buffer.as_ref() {
-            queue.write_buffer(buffer, 0, vertex_bytes);
-        }
-        if let Some(buffer) = self.index_buffer.as_ref() {
-            queue.write_buffer(buffer, 0, index_bytes);
-        }
-        self.index_count = mesh.indices.len() as u32;
+        let (alpha, additive) = build_effect_meshes(effects);
+        self.alpha
+            .update(device, queue, &alpha, "effects alpha vertices");
+        self.additive
+            .update(device, queue, &additive, "effects additive vertices");
     }
 
     /// Records the effects pass. Call after the player/viewmodel passes and
-    /// before the HUD overlay.
+    /// before the HUD overlay. Alpha effects draw first, then the additive
+    /// muzzle flash on top.
     pub fn encode(
         &self,
         queue: &wgpu::Queue,
@@ -705,14 +941,9 @@ impl EffectRenderer {
         depth_view: &wgpu::TextureView,
         view_projection: &Matrix4,
     ) {
-        if self.index_count == 0 {
+        if self.alpha.index_count == 0 && self.additive.index_count == 0 {
             return;
         }
-        let (Some(vertex_buffer), Some(index_buffer)) =
-            (self.vertex_buffer.as_ref(), self.index_buffer.as_ref())
-        else {
-            return;
-        };
 
         queue.write_buffer(
             &self.uniform_buffer,
@@ -743,11 +974,15 @@ impl EffectRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        if self.alpha.index_count > 0 {
+            pass.set_pipeline(&self.pipeline);
+            self.alpha.draw(&mut pass);
+        }
+        if self.additive.index_count > 0 {
+            pass.set_pipeline(&self.additive_pipeline);
+            self.additive.draw(&mut pass);
+        }
     }
 }
 
@@ -847,6 +1082,86 @@ mod tests {
         assert_eq!(mesh.vertices.len(), SMOKE_QUADS * VERTICES_PER_QUAD);
         assert_eq!(mesh.indices.len(), SMOKE_QUADS * INDICES_PER_QUAD);
         assert!(mesh.vertices.iter().all(|v| v.color[3] == 0.25));
+    }
+
+    #[test]
+    fn muzzle_flash_builds_three_crossed_quads() {
+        let flash = muzzle_flash([1.0, 2.0, 3.0], 0.2);
+        let instance = flash.instance().expect("fresh flash is alive");
+        let mesh = build_effect_mesh(&[instance]);
+        assert_eq!(mesh.vertices.len(), MUZZLE_FLASH_QUADS * VERTICES_PER_QUAD);
+        assert_eq!(mesh.indices.len(), MUZZLE_FLASH_QUADS * INDICES_PER_QUAD);
+        assert!(mesh.vertices.iter().all(|v| v.position[1] > 1.79
+            && v.position[1] < 2.21
+            && v.position[0] > 0.79
+            && v.position[0] < 1.21));
+        // Warm color, still fully lit at spawn (small shrink is expected).
+        assert!(mesh.vertices.iter().all(|v| v.color[0] == 1.0));
+        assert!(mesh.vertices.iter().all(|v| v.color[3] > 0.5));
+        assert_eq!(instance.triangle_count(), MUZZLE_FLASH_QUADS * 2);
+        assert!(instance.is_additive());
+    }
+
+    #[test]
+    fn muzzle_flash_expires_after_its_lifetime() {
+        let mut flash = muzzle_flash([0.0; 3], 0.1);
+        assert!(!flash.is_expired());
+        assert!(flash.instance().is_some());
+        assert!((flash.alpha() - MUZZLE_FLASH_COLOR[3]).abs() < 1e-6);
+
+        flash.advance(MUZZLE_FLASH_LIFETIME * 0.5);
+        assert!(!flash.is_expired());
+        let half = flash.instance().expect("half-life flash is alive");
+        let EffectInstance::MuzzleFlash { color, .. } = half else {
+            panic!("wrong instance variant");
+        };
+        assert!(color[3] < MUZZLE_FLASH_COLOR[3]);
+        assert!(color[3] > 0.0);
+
+        flash.advance(MUZZLE_FLASH_LIFETIME);
+        assert!(flash.is_expired());
+        assert_eq!(flash.alpha(), 0.0);
+        assert!(flash.instance().is_none());
+    }
+
+    #[test]
+    fn muzzle_flash_ignores_negative_time_and_zero_lifetime() {
+        let mut flash = muzzle_flash([0.0; 3], 0.1);
+        flash.advance(-1.0);
+        assert_eq!(flash.age, 0.0);
+        assert!(!flash.is_expired());
+
+        let mut dead = muzzle_flash([0.0; 3], 0.1);
+        dead.lifetime = 0.0;
+        assert!(dead.is_expired());
+        assert!(dead.instance().is_none());
+    }
+
+    #[test]
+    fn effect_meshes_split_alpha_and_additive_effects() {
+        let flash = muzzle_flash([0.0; 3], 0.1).instance().expect("fresh flash");
+        let (alpha, additive) = build_effect_meshes(&[tracer(), flash]);
+        assert_eq!(alpha.vertices.len(), TRACER_QUADS * VERTICES_PER_QUAD);
+        assert_eq!(
+            additive.vertices.len(),
+            MUZZLE_FLASH_QUADS * VERTICES_PER_QUAD
+        );
+        assert!(
+            alpha
+                .indices
+                .iter()
+                .all(|index| *index < alpha.vertices.len() as u32)
+        );
+        assert!(
+            additive
+                .indices
+                .iter()
+                .all(|index| *index < additive.vertices.len() as u32)
+        );
+
+        let (alpha, additive) = build_effect_meshes(&[]);
+        assert!(alpha.is_empty());
+        assert!(additive.is_empty());
     }
 
     #[test]
