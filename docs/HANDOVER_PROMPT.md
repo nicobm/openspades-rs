@@ -105,11 +105,12 @@ As of the last handover update:
 
 ## Known gaps
 
-- The world is Z-up in the map, renderer and physics. The water plane is still
-  drawn at the original z=63 (which reads as a ceiling in a Z-up world); unify
-  the water level with the terrain convention before adding water gameplay.
+- The world is Z-up in the map, renderer and physics, and VOXLAP save/load
+  flips z at the boundary. Water sits at the Z-up bottom (z = 0).
 - Connecting to a stock piqueserver map assumes the original z-down position
   convention; converting remote positions at the network boundary is pending.
+- The local match and server default to the compact 128x128 island; pass
+  `--map full` to use the full procedural world.
 
 ## Deferred — do NOT implement yet
 
