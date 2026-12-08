@@ -72,8 +72,12 @@ As of the last handover update:
 - Single-player local match with bots, CTF/TC rules, captures, rounds,
   respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
   block cursor, effects, sky, water and 3D audio.
-- Networking code (AoS + ENet + NetClient) is implemented but the app uses the
-  in-process local server; no real server testing is planned.
+- Networking code (AoS + ENet + NetClient) is implemented and was validated
+  live against piqueserver 1.4.2 (0.75): handshake, map download, StateData,
+  join and in-game packets. See `src/crates/net/examples/probe.rs`.
+- The app still defaults to the in-process local server. The next step is a
+  real Rust server in `src/server` (a piqueserver equivalent) plus a
+  connect-to-server flow in the app.
 - Damage feedback, death/limbo screen and the `Tab` scoreboard are done.
 
 ## What to do next, in order

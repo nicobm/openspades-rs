@@ -38,8 +38,10 @@ fn main() -> ExitCode {
 
     let started = Instant::now();
     let mut last_status = client.status();
+    let mut last_status_string = client.status_string().to_owned();
     let mut last_map_received = 0u64;
     let mut last_progress_print = Instant::now();
+    let mut last_connecting_print = Instant::now();
     let mut join_sent = false;
     let mut state_data_seen = false;
     let mut joined = false;
@@ -113,14 +115,22 @@ fn main() -> ExitCode {
             );
             last_status = status;
         }
+        let status_string = client.status_string().to_owned();
+        if status_string != last_status_string {
+            println!("probe: status string: {status_string}");
+            last_status_string = status_string;
+        }
 
         match status {
             NetClientStatus::Connecting => {
-                println!(
-                    "probe: connecting (extensions={}, status={})",
-                    client.extensions().len(),
-                    client.status_string()
-                );
+                if last_connecting_print.elapsed() >= Duration::from_millis(500) {
+                    println!(
+                        "probe: connecting (extensions={}, status={})",
+                        client.extensions().len(),
+                        client.status_string()
+                    );
+                    last_connecting_print = Instant::now();
+                }
             }
             NetClientStatus::ReceivingMap => {
                 let size = client.map_size();

@@ -361,7 +361,20 @@ in code. Any future assets must be free-culture and GPL-compatible.
 - Community: <https://buildandshoot.com>
 - Rust port map: [`src/MAP.md`](src/MAP.md)
 
-## 15. Credits and acknowledgements
+## 15. Multiplayer compatibility
+
+The client's ENet and Ace of Spades 0.75 protocol implementation has been
+validated live against **piqueserver 1.4.2** (`GAME_VERSION = 3`): ENet
+handshake, version/extension negotiation, fragmented and zlib-compressed map
+download, `StateData`, join, spawn and in-game packets (position, orientation,
+input, chat) all interoperate. The probe lives at
+`src/crates/net/examples/probe.rs`.
+
+The network path is implemented but the app still defaults to the in-process
+local match; connecting the client to a remote server is the next integration
+step.
+
+## 16. Credits and acknowledgements
 
 OpenSpades RS is a **Rust port derived from the source code** of OpenSpades
 and piqueserver. The C++ client, the Python server and their protocols were
