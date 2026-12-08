@@ -248,7 +248,7 @@ region to keep memory and CPU low.
 ├── openspades.svg               # application icon
 ├── io.github.nicobm.OpenSpadesRs.appdata.xml
 ├── agent_tools/                 # native dev scripts (Python, tooling)
-├── NOTICE                       # attribution and license summary
+├── NOTICE.md                       # attribution and license summary
 └── src/
     ├── Cargo.toml               # workspace
     ├── Cargo.lock
@@ -337,7 +337,7 @@ More notes: [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md).
 ## 13. License
 
 This port is free software under the **GNU General Public License v3.0 or
-later**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+later**. See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md).
 
 It is an independent Rust port of OpenSpades, which is also GPL-3.0-or-later.
 A translation of GPL-covered code is a derivative work, so this project cannot

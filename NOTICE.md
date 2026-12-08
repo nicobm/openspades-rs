@@ -14,7 +14,7 @@ so this port is distributed under the same license:
 
     GNU General Public License v3.0 or later (GPL-3.0-or-later)
 
-See LICENSE for the full text.
+See LICENSE.md for the full text.
 
 This repository contains no assets from the original game: no maps, textures,
 models, sounds or localization catalogs. The world is generated procedurally

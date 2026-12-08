@@ -36,8 +36,8 @@ modules:
       - install -Dm644 openspades.desktop /app/share/applications/io.github.nicobm.OpenSpadesRs.desktop
       - install -Dm644 openspades.svg /app/share/icons/hicolor/scalable/apps/io.github.nicobm.OpenSpadesRs.svg
       - install -Dm644 io.github.nicobm.OpenSpadesRs.appdata.xml /app/share/metainfo/io.github.nicobm.OpenSpadesRs.appdata.xml
-      - install -Dm644 LICENSE /app/share/licenses/io.github.nicobm.OpenSpadesRs/LICENSE
-      - install -Dm644 NOTICE /app/share/licenses/io.github.nicobm.OpenSpadesRs/NOTICE
+      - install -Dm644 LICENSE.md /app/share/licenses/io.github.nicobm.OpenSpadesRs/LICENSE.md
+      - install -Dm644 NOTICE.md /app/share/licenses/io.github.nicobm.OpenSpadesRs/NOTICE.md
     sources:
       - type: dir
         path: .flatpak-src

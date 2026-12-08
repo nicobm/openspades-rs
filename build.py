@@ -659,8 +659,8 @@ def prepare_source() -> None:
         "openspades.desktop",
         "openspades.svg",
         "io.github.nicobm.OpenSpadesRs.appdata.xml",
-        "LICENSE",
-        "NOTICE",
+        "LICENSE.md",
+        "NOTICE.md",
     ):
         source = root / name
         if source.is_file():

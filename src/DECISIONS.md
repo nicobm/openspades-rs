@@ -198,7 +198,7 @@ Status: accepted (2026-12-08)
 Context: This is a translation of the GPL-3.0-or-later OpenSpades source.
 
 Decision: License the port under GPL-3.0-or-later, keep the GPL text in
-`LICENSE`, and record attribution in `NOTICE`. Do not relicense it as MIT.
+`LICENSE.md`, and record attribution in `NOTICE.md`. Do not relicense it as MIT.
 
 Consequences: The project remains free/libre and legally redistributable.
 A permissive license would require a clean-room reimplementation with no
