@@ -1,0 +1,391 @@
+//! End-to-end network tests: our Rust client against [`NetworkServer`] over
+//! real 127.0.0.1 UDP.
+//!
+//! The tests drive both sides from one thread (the server exposes
+//! [`NetworkServer::step`]) with generous deadlines so they also pass on a slow
+//! VM.
+
+use std::time::{Duration, Instant};
+
+use osp_client::physics::BlockActionType;
+use osp_client::{GameMap, GameModeType, WeaponType};
+use osp_core::math::IntVector3;
+use osp_core::server_address::{ProtocolVersion, ServerAddress};
+use osp_net::{NetClient, NetClientStatus, NetEvent};
+use osp_server::NetworkServer;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn server() -> NetworkServer {
+    NetworkServer::bind_with_map(("127.0.0.1", 0), GameMap::new(), GameModeType::Ctf, 2).unwrap()
+}
+
+fn client_for(server: &NetworkServer) -> NetClient {
+    let port = server.local_addr().unwrap().port();
+    let address = ServerAddress::new(format!("127.0.0.1:{port}"), ProtocolVersion::V075);
+    let mut client = NetClient::new();
+    client.connect(&address).unwrap();
+    client
+}
+
+/// Pumps both sides until `done` returns true or the deadline expires.
+fn pump_until(
+    server: &mut NetworkServer,
+    clients: &mut [NetClient],
+    timeout: Duration,
+    mut done: impl FnMut(&NetworkServer, &mut [NetClient]) -> bool,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        for client in clients.iter_mut() {
+            let _ = client.do_events(0);
+        }
+        if let Err(error) = server.step() {
+            panic!("server step failed: {error}");
+        }
+        for client in clients.iter_mut() {
+            let _ = client.do_events(0);
+        }
+        if done(server, clients) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+fn pump_for(server: &mut NetworkServer, clients: &mut [NetClient], duration: Duration) {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        for client in clients.iter_mut() {
+            let _ = client.do_events(0);
+        }
+        server.step().unwrap();
+        for client in clients.iter_mut() {
+            let _ = client.do_events(0);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn join(client: &mut NetClient, team: u8, name: &str) {
+    client
+        .send_join(team, WeaponType::Rifle, name, 0)
+        .expect("send_join");
+}
+
+#[test]
+fn client_downloads_map_gets_state_and_joins() {
+    let mut server = server();
+    let mut clients = vec![client_for(&server)];
+
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |_, clients| {
+            clients[0].status() == NetClientStatus::ReceivingMap
+        }),
+        "client never started receiving the map (status={:?}, string={})",
+        clients[0].status(),
+        clients[0].status_string()
+    );
+    assert!(
+        clients[0].map_size() > 0,
+        "MapStart carried an empty map size"
+    );
+
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |_, clients| {
+            clients[0].status() == NetClientStatus::Connected
+        }),
+        "client never finished the map (status={:?}, string={}, received={})",
+        clients[0].status(),
+        clients[0].status_string(),
+        clients[0].map_received_bytes()
+    );
+    assert!(clients[0].is_connected());
+    assert!(
+        !clients[0].extensions().is_empty(),
+        "no extensions negotiated"
+    );
+
+    let local_id = clients[0]
+        .local_player_id()
+        .expect("StateData did not assign a local player");
+    // The two bots were spawned before the client connected, so they arrive in
+    // the initial packet stream.
+    assert!(
+        clients[0].world().unwrap().num_players() >= 2,
+        "the client did not create the initial player list"
+    );
+
+    join(&mut clients[0], 1, "rusttest");
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |_, clients| {
+            clients[0]
+                .world()
+                .and_then(|world| world.get_local_player())
+                .is_some()
+        }),
+        "client never saw its own player after joining"
+    );
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |server, _| {
+            server
+                .local_server()
+                .world()
+                .get_player(local_id as usize)
+                .is_some()
+        }),
+        "the server did not spawn the joining player"
+    );
+
+    let status = server.status();
+    assert_eq!(status.peers, 1);
+    assert_eq!(status.joined, 1);
+    assert_eq!(status.mode, GameModeType::Ctf);
+    assert_eq!(status.bots, 2);
+
+    let name = server
+        .local_server()
+        .world()
+        .player_persistent(local_id as usize)
+        .unwrap()
+        .name
+        .clone();
+    assert_eq!(name, "rusttest");
+    assert_eq!(
+        server
+            .local_server()
+            .world()
+            .get_player(local_id as usize)
+            .unwrap()
+            .team_id(),
+        1
+    );
+
+    // WorldUpdate packets move the bots on the client.
+    let before = clients[0]
+        .world()
+        .unwrap()
+        .get_player(0)
+        .unwrap()
+        .position();
+    pump_for(&mut server, &mut clients, Duration::from_millis(400));
+    let after = clients[0]
+        .world()
+        .unwrap()
+        .get_player(0)
+        .unwrap()
+        .position();
+    assert_ne!(before, after, "the client never applied a WorldUpdate");
+}
+
+#[test]
+fn client_position_and_chat_reach_the_server_and_echo() {
+    let mut server = server();
+    let mut clients = vec![client_for(&server)];
+
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0].status() == NetClientStatus::Connected
+    ));
+    let local_id = clients[0].local_player_id().unwrap();
+    join(&mut clients[0], 0, "walker");
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0]
+            .world()
+            .and_then(|world| world.get_local_player())
+            .is_some()
+    ));
+
+    // Move the client-side player and send its authoritative position.
+    let mut target = clients[0]
+        .world()
+        .unwrap()
+        .get_local_player()
+        .unwrap()
+        .position();
+    target.x = 240.0;
+    target.y = 240.0;
+    clients[0]
+        .world_mut()
+        .unwrap()
+        .with_local_player_mut(|player, _| player.set_position(target));
+    clients[0].send_position().unwrap();
+
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |server, _| {
+            server
+                .local_server()
+                .world()
+                .get_player(local_id as usize)
+                .map(|player| {
+                    (player.position().x - 240.0).abs() < 0.01
+                        && (player.position().y - 240.0).abs() < 0.01
+                })
+                .unwrap_or(false)
+        }),
+        "the server did not apply the client position"
+    );
+
+    let mut chat_seen = false;
+    client_send_chat(&mut clients[0], "hello from the rust test");
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |_, clients| {
+            for event in clients[0].take_events() {
+                if let NetEvent::Chat { text, .. } = event {
+                    if text.contains("hello from the rust test") {
+                        chat_seen = true;
+                    }
+                }
+            }
+            chat_seen
+        }),
+        "the chat message was not echoed back"
+    );
+}
+
+fn client_send_chat(client: &mut NetClient, text: &str) {
+    client.send_chat(text, true).unwrap();
+}
+
+#[test]
+fn block_actions_change_the_server_map() {
+    let mut server = server();
+    let mut clients = vec![client_for(&server)];
+
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0].status() == NetClientStatus::Connected
+    ));
+    join(&mut clients[0], 0, "builder");
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0]
+            .world()
+            .and_then(|world| world.get_local_player())
+            .is_some()
+    ));
+
+    let position = IntVector3::make(64, 64, 20);
+    clients[0]
+        .send_block_action(position, BlockActionType::Create)
+        .unwrap();
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |server, _| {
+            server
+                .local_server()
+                .world()
+                .map()
+                .map(|map| map.is_solid(position.x, position.y, position.z))
+                .unwrap_or(false)
+        }),
+        "the block was not created on the authoritative map"
+    );
+    // The action was also broadcast to the joining client. The client keeps
+    // block changes in an overlay until the world applies them.
+    pump_for(&mut server, &mut clients, Duration::from_millis(300));
+    clients[0].world_mut().unwrap().advance(0.0).unwrap();
+    assert!(
+        clients[0]
+            .world()
+            .and_then(|world| world.map())
+            .map(|map| map.is_solid(position.x, position.y, position.z))
+            .unwrap_or(false),
+        "the client never applied the echoed BlockAction"
+    );
+
+    clients[0]
+        .send_block_action(position, BlockActionType::Dig)
+        .unwrap();
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |server, _| {
+            server
+                .local_server()
+                .world()
+                .map()
+                .map(|map| !map.is_solid(position.x, position.y, position.z))
+                .unwrap_or(false)
+        }),
+        "the block was not destroyed on the authoritative map"
+    );
+}
+
+#[test]
+fn two_clients_see_each_other() {
+    let mut server =
+        NetworkServer::bind_with_map(("127.0.0.1", 0), GameMap::new(), GameModeType::Ctf, 0)
+            .unwrap();
+    let mut clients = vec![client_for(&server), client_for(&server)];
+
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0].status() == NetClientStatus::Connected
+    ));
+    let first_id = clients[0].local_player_id().unwrap();
+    join(&mut clients[0], 0, "first");
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0]
+            .world()
+            .and_then(|world| world.get_local_player())
+            .is_some()
+    ));
+
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[1].status() == NetClientStatus::Connected
+    ));
+    let second_id = clients[1].local_player_id().unwrap();
+    assert_ne!(first_id, second_id);
+    join(&mut clients[1], 1, "second");
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[1]
+            .world()
+            .and_then(|world| world.get_local_player())
+            .is_some()
+    ));
+
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| {
+            clients[0]
+                .world()
+                .and_then(|world| world.get_player(second_id as usize))
+                .is_some()
+                && clients[1]
+                    .world()
+                    .and_then(|world| world.get_player(first_id as usize))
+                    .is_some()
+        }
+    ));
+
+    let status = server.status();
+    assert_eq!(status.peers, 2);
+    assert_eq!(status.joined, 2);
+
+    // Both players are also visible in the authoritative world with their
+    // chosen teams.
+    let world = server.local_server().world();
+    assert_eq!(world.get_player(first_id as usize).unwrap().team_id(), 0);
+    assert_eq!(world.get_player(second_id as usize).unwrap().team_id(), 1);
+}

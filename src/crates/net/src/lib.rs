@@ -6,11 +6,13 @@
 
 pub mod apply;
 pub mod client;
+pub mod encode;
 pub mod net_client;
 pub mod protocol;
 pub mod server;
 
 pub use apply::WorldSync;
+pub use encode::encode as encode_server_packet;
 pub use net_client::{NetClient, NetClientStatus, NetEvent};
 pub use protocol::{PacketReader, PacketType, PacketWriter, decode_string, encode_string};
-pub use server::{decode as decode_server_packet, ServerPacket};
+pub use server::{ServerPacket, decode as decode_server_packet};

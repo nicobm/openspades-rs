@@ -5,12 +5,13 @@
 //! client path (`WorldSync`) can be exercised end to end.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use osp_client::game_mode::{CtfGameMode, TcGameMode, TcTerritory};
-use osp_client::physics::{KillType, WeaponType};
+use osp_client::physics::{HitType, HurtType, KillType, WeaponType};
 use osp_client::{
-    GameMap, GameModeType, GameProperties, Player, Team, ToolType, World, WorldListener,
+    GameMap, GameModeType, GameProperties, Grenade, Player, Team, ToolType, World, WorldListener,
 };
 use osp_core::error::{CoreError, CoreResult};
 use osp_core::math::{IntVector3, Vector3};
@@ -29,6 +30,21 @@ pub use rules::{DEFAULT_CTF_CAPTURE_LIMIT, DEFAULT_TC_CAPTURE_LIMIT, KillEvent, 
 
 mod local_match;
 pub use local_match::LocalMatch;
+
+mod network;
+pub use network::{NetworkServer, ServerStatus};
+
+/// Result of applying one client packet to the authoritative world.
+///
+/// `broadcasts` go to every joined player, `broadcasts_except_sender` to all
+/// but the originating player (used for grenade echoes), and `targeted`
+/// carries packets addressed to a single player slot (damage feedback).
+#[derive(Debug, Default, Clone)]
+pub struct ClientPacketOutcome {
+    pub broadcasts: Vec<ServerPacket>,
+    pub broadcasts_except_sender: Vec<ServerPacket>,
+    pub targeted: Vec<(u8, ServerPacket)>,
+}
 
 /// Collects `player_killed_player` events during `World::advance`. The world
 /// listener is owned by the world, so the server keeps a shared handle to the
@@ -64,6 +80,8 @@ pub struct LocalServer {
     world: World,
     bots: Vec<Bot>,
     next_player_id: i32,
+    /// Player slots reserved for connections that have not joined yet.
+    reserved_player_ids: BTreeSet<i32>,
     name_counter: usize,
     rules: MatchRules,
     kill_log: KillLog,
@@ -144,6 +162,7 @@ impl LocalServer {
             world,
             bots: Vec::new(),
             next_player_id: 0,
+            reserved_player_ids: BTreeSet::new(),
             name_counter: 0,
             rules,
             kill_log,
@@ -164,8 +183,55 @@ impl LocalServer {
 
     /// Spawns a player on the terrain and registers it in the world.
     pub fn spawn_player(&mut self, team: i32, weapon: WeaponType, name: &str) -> CoreResult<i32> {
-        let player_id = self.next_player_id;
-        self.next_player_id += 1;
+        let player_id = self.reserve_player_id()?;
+        self.spawn_player_with_id(player_id, team, weapon, name)
+    }
+
+    /// Reserves a player slot without spawning a world object.
+    ///
+    /// Network clients receive their slot ID in `StateData` before they send
+    /// their `ExistingPlayer` join request, so the slot must be stable across
+    /// that exchange.
+    pub fn reserve_player_id(&mut self) -> CoreResult<i32> {
+        for player_id in 0..32 {
+            if self.reserved_player_ids.contains(&player_id) {
+                continue;
+            }
+            if self.world.get_player(player_id as usize).is_some() {
+                continue;
+            }
+            self.reserved_player_ids.insert(player_id);
+            self.next_player_id = self.next_player_id.max(player_id + 1);
+            return Ok(player_id);
+        }
+        Err(CoreError::new(
+            "RuntimeError",
+            "the server has no free player slots",
+        ))
+    }
+
+    /// Spawns a player into a previously reserved slot.
+    pub fn spawn_player_with_id(
+        &mut self,
+        player_id: i32,
+        team: i32,
+        weapon: WeaponType,
+        name: &str,
+    ) -> CoreResult<i32> {
+        if player_id < 0 || player_id as usize >= self.world.num_player_slots() {
+            return Err(CoreError::new(
+                "RuntimeError",
+                format!("player slot {player_id} is out of range"),
+            ));
+        }
+        if self.world.get_player(player_id as usize).is_some() {
+            return Err(CoreError::new(
+                "RuntimeError",
+                format!("player slot {player_id} is already occupied"),
+            ));
+        }
+        self.reserved_player_ids.remove(&player_id);
+        self.next_player_id = self.next_player_id.max(player_id + 1);
 
         let (x, y) = spawn_position(player_id, team);
         let position = standing_position(&self.world, x, y);
@@ -179,6 +245,11 @@ impl LocalServer {
             persistent.name = name.to_owned();
         }
         Ok(player_id)
+    }
+
+    /// Frees a reserved slot that was never spawned.
+    pub fn release_player_id(&mut self, player_id: i32) {
+        self.reserved_player_ids.remove(&player_id);
     }
 
     /// Spawns a bot on the terrain and registers it in the world.
@@ -237,6 +308,7 @@ impl LocalServer {
             .on_player_disconnected(&mut self.world, player_id);
         self.world.set_player(player_id as usize, None)?;
         self.bots.retain(|bot| bot.player_id() != player_id);
+        self.reserved_player_ids.remove(&player_id);
         Ok(())
     }
 
@@ -340,7 +412,16 @@ impl LocalServer {
 
     /// Packets a client needs when it first joins.
     pub fn initial_packets(&self) -> Vec<ServerPacket> {
-        let mut packets = vec![ServerPacket::StateData(self.state_data())];
+        self.initial_packets_for(0)
+    }
+
+    /// Initial packet stream for a specific player slot.
+    ///
+    /// `StateData` must carry the recipient's own player ID: clients use it to
+    /// select their local player. The trailing `WorldUpdate` is positional for
+    /// V075, so every slot up to the highest spawned player is included.
+    pub fn initial_packets_for(&self, player_id: u8) -> Vec<ServerPacket> {
+        let mut packets = vec![ServerPacket::StateData(self.state_data_for(player_id))];
         for index in 0..self.next_player_id as usize {
             if let Some(player) = self.world.get_player(index) {
                 packets.push(ServerPacket::CreatePlayer {
@@ -360,13 +441,41 @@ impl LocalServer {
         packets
     }
 
+    /// A fresh `StateData` packet addressed to one player slot.
+    pub fn state_data_packet(&self, player_id: u8) -> ServerPacket {
+        ServerPacket::StateData(self.state_data_for(player_id))
+    }
+
+    /// Existing-player description for a spawned slot.
+    pub fn existing_player_packet(&self, player_id: u8) -> Option<ServerPacket> {
+        let index = player_id as usize;
+        let player = self.world.get_player(index)?;
+        Some(ServerPacket::ExistingPlayer {
+            player_id,
+            team: player.team_id().clamp(0, 1) as u8,
+            weapon: player.weapon_type() as u8,
+            tool: player.tool(),
+            kills: self
+                .world
+                .player_persistent(index)
+                .map(|p| p.kills.max(0) as u32)
+                .unwrap_or(0),
+            color: player.color(),
+            name: self
+                .world
+                .player_persistent(index)
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+        })
+    }
+
     /// Per-tick update packet. Round events produced by `advance` are drained
     /// here, followed by a `StateData` refresh when scores or ownership
     /// changed, and finally the world transform update.
     pub fn snapshot(&mut self) -> Vec<ServerPacket> {
         let mut packets = self.rules.take_pending();
         if self.rules.take_state_dirty() {
-            packets.push(ServerPacket::StateData(self.state_data()));
+            packets.push(ServerPacket::StateData(self.state_data_for(0)));
         }
         packets.push(ServerPacket::WorldUpdate(self.world_update()));
         packets
@@ -395,7 +504,7 @@ impl LocalServer {
         entries
     }
 
-    fn state_data(&self) -> StateData {
+    fn state_data_for(&self, player_id: u8) -> StateData {
         let team = |index: i32| {
             let t = self.world.get_team(index);
             TeamState {
@@ -441,7 +550,7 @@ impl LocalServer {
             })
         };
         StateData {
-            player_id: 0,
+            player_id,
             fog_color: self.world.get_fog_color(),
             teams: [team(0), team(1)],
             mode,
@@ -512,35 +621,407 @@ fn ground_height(world: &World, x: i32, y: i32) -> i32 {
 }
 
 impl LocalServer {
-    /// Applies a client packet to the authoritative world (local loopback).
-    pub fn apply_client_packet(&mut self, packet: &ServerPacket) -> CoreResult<()> {
-        // Only the movement/action subset is meaningful for bots/tests.
+    /// Applies a client packet to the authoritative world on behalf of
+    /// `player_id` (the session's player slot).
+    ///
+    /// The player ID carried inside the packet is ignored for attribution, so
+    /// a peer cannot act for another player. The returned
+    /// [`ClientPacketOutcome`] describes the packets the caller should
+    /// broadcast or send to one recipient.
+    pub fn apply_client_packet(
+        &mut self,
+        player_id: i32,
+        packet: &ServerPacket,
+    ) -> CoreResult<ClientPacketOutcome> {
+        let mut outcome = ClientPacketOutcome::default();
+        let index = self.require_player_for(player_id)?;
         match packet {
+            ServerPacket::Position(position) => {
+                let Some(position) = clamp_position(*position) else {
+                    return Ok(outcome);
+                };
+                self.world.with_player_mut(index, |player, _| {
+                    player.set_position(position);
+                });
+            }
+            ServerPacket::Orientation(front) => {
+                if !is_finite(*front) {
+                    return Ok(outcome);
+                }
+                let length = (front.x * front.x + front.y * front.y + front.z * front.z).sqrt();
+                if length < 1e-6 {
+                    return Ok(outcome);
+                }
+                self.world.with_player_mut(index, |player, _| {
+                    player.set_orientation(*front);
+                });
+            }
+            ServerPacket::Input { input, .. } => {
+                self.world.with_player_mut(index, |player, world| {
+                    let _ = player.set_input(world, *input);
+                });
+            }
+            ServerPacket::WeaponInput { input, .. } => {
+                self.world.with_player_mut(index, |player, world| {
+                    let _ = player.set_weapon_input(world, *input);
+                });
+            }
             ServerPacket::BlockAction {
-                player_id,
-                action,
-                position,
+                action, position, ..
             } => {
+                let Some(position) = clamp_block_position(*position) else {
+                    return Ok(outcome);
+                };
                 let color = self
                     .world
-                    .get_player(*player_id as usize)
-                    .map(|p| p.block_color())
+                    .get_player(index)
+                    .map(|player| player.block_color())
                     .unwrap_or_default();
-                if *action == 0 {
-                    self.world.create_block(*position, color);
-                } else {
-                    self.world.destroy_block(&[*position])?;
+                match *action {
+                    0 => self.world.create_block(position, color),
+                    1 => self.world.destroy_block(&[position])?,
+                    2 => {
+                        self.world.destroy_block(&[
+                            position,
+                            IntVector3::make(position.x, position.y, position.z + 1),
+                            IntVector3::make(position.x, position.y, (position.z - 1).max(0)),
+                        ])?;
+                    }
+                    3 => {
+                        let mut cells = Vec::with_capacity(27);
+                        for dz in -1..=1 {
+                            for dy in -1..=1 {
+                                for dx in -1..=1 {
+                                    if let Some(cell) = cell_offset(position, dx, dy, dz) {
+                                        cells.push(cell);
+                                    }
+                                }
+                            }
+                        }
+                        self.world.destroy_block(&cells)?;
+                    }
+                    _ => {
+                        return Err(CoreError::new(
+                            "RuntimeError",
+                            format!("invalid block action {action}"),
+                        ));
+                    }
+                }
+                outcome.broadcasts.push(ServerPacket::BlockAction {
+                    player_id: index as u8,
+                    action: *action,
+                    position,
+                });
+            }
+            ServerPacket::BlockLine { start, end, .. } => {
+                let (Some(start), Some(end)) =
+                    (clamp_block_position(*start), clamp_block_position(*end))
+                else {
+                    return Ok(outcome);
+                };
+                let color = self
+                    .world
+                    .get_player(index)
+                    .map(|player| player.block_color())
+                    .unwrap_or_default();
+                for cell in line_cells(start, end) {
+                    self.world.create_block(cell, color);
+                }
+                outcome.broadcasts.push(ServerPacket::BlockLine {
+                    player_id: index as u8,
+                    start,
+                    end,
+                });
+            }
+            ServerPacket::Chat {
+                chat_type, text, ..
+            } => {
+                let text = sanitize_chat(text);
+                if !text.is_empty() {
+                    outcome.broadcasts.push(ServerPacket::Chat {
+                        player_id: index as u8,
+                        chat_type: if *chat_type == 1 { 1 } else { 0 },
+                        text,
+                    });
                 }
             }
-            _ => {
+            ServerPacket::Grenade {
+                fuse,
+                position,
+                velocity,
+                ..
+            } => {
+                if !is_finite(*position) || !is_finite(*velocity) || !fuse.is_finite() {
+                    return Ok(outcome);
+                }
+                self.world
+                    .add_grenade(Grenade::new(*position, *velocity, *fuse));
+                outcome
+                    .broadcasts_except_sender
+                    .push(ServerPacket::Grenade {
+                        player_id: index as u8,
+                        fuse: *fuse,
+                        position: *position,
+                        velocity: *velocity,
+                    });
+            }
+            ServerPacket::SetTool { tool, .. } => {
+                let result = self
+                    .world
+                    .with_player_mut(index, |player, world| player.set_tool(world, *tool))
+                    .ok_or_else(|| unknown_player(index))?;
+                result?;
+                outcome.broadcasts.push(ServerPacket::SetTool {
+                    player_id: index as u8,
+                    tool: *tool,
+                });
+            }
+            ServerPacket::SetColour { color, .. } => {
+                self.world.with_player_mut(index, |player, _| {
+                    player.set_held_block_color(*color);
+                });
+                outcome.broadcasts.push(ServerPacket::SetColour {
+                    player_id: index as u8,
+                    color: *color,
+                });
+            }
+            ServerPacket::WeaponReload { .. } => {
+                self.world.with_player_mut(index, |player, world| {
+                    let _ = player.reload(world);
+                });
+            }
+            ServerPacket::ChangeWeapon { weapon, .. } => {
+                let weapon = weapon_from_byte(*weapon)?;
+                let result = self
+                    .world
+                    .with_player_mut(index, |player, world| player.set_weapon_type(world, weapon))
+                    .ok_or_else(|| unknown_player(index))?;
+                result?;
+                outcome.broadcasts.push(ServerPacket::ChangeWeapon {
+                    player_id: index as u8,
+                    weapon: weapon as u8,
+                });
+            }
+            ServerPacket::ChangeTeam { team, .. } => {
+                if *team > 1 {
+                    return Err(CoreError::new(
+                        "RuntimeError",
+                        format!("invalid team {team}"),
+                    ));
+                }
+                let spawn = self.rules.spawn_position(*team as i32);
+                let result = self
+                    .world
+                    .with_player_mut(index, |player, world| -> CoreResult<()> {
+                        player.set_team(*team as i32);
+                        player.set_position(spawn);
+                        player.set_velocity(Vector3::zero());
+                        player.set_hp(world, 100, HurtType::Fall, Vector3::zero());
+                        player.restock(world);
+                        Ok(())
+                    })
+                    .ok_or_else(|| unknown_player(index))?;
+                result?;
+                outcome.broadcasts.push(ServerPacket::ChangeTeam {
+                    player_id: index as u8,
+                    team: *team,
+                });
+            }
+            other => {
                 return Err(CoreError::new(
                     "RuntimeError",
-                    "Unsupported client packet for the local server",
+                    format!("Unsupported client packet for the local server: {other:?}"),
                 ));
             }
         }
-        Ok(())
+        Ok(outcome)
     }
+
+    /// Applies a hit reported by `shooter` against `target`.
+    ///
+    /// Wire hit values are 0 torso, 1 head, 2 arms, 3 legs and 4 melee. Damage
+    /// comes from the shooter's current weapon (melee uses the vanilla 100
+    /// damage) and a lethal hit goes through [`Player::killed_by`], so the
+    /// round rules produce the `KillAction` and respawn on the next tick.
+    pub fn apply_hit(
+        &mut self,
+        shooter: i32,
+        target: i32,
+        wire_hit_type: u8,
+    ) -> CoreResult<ClientPacketOutcome> {
+        let mut outcome = ClientPacketOutcome::default();
+        if shooter == target {
+            return Ok(outcome);
+        }
+        let target_index = self.require_player_for(target)?;
+        let Some(target_player) = self.world.get_player(target_index) else {
+            return Ok(outcome);
+        };
+        if !target_player.is_alive() {
+            return Ok(outcome);
+        }
+
+        let hit_type = hit_type_from_byte(wire_hit_type)?;
+        let weapon = self
+            .world
+            .get_player(shooter as usize)
+            .map(|player| player.weapon().get_damage(hit_type, 0.0))
+            .unwrap_or(0);
+        let (damage, kill_type) = match wire_hit_type {
+            0 => (weapon, KillType::Weapon),
+            1 => (weapon, KillType::Headshot),
+            2 | 3 => (weapon, KillType::Weapon),
+            4 => (100, KillType::Melee),
+            other => {
+                return Err(CoreError::new(
+                    "RuntimeError",
+                    format!("invalid hit type {other}"),
+                ));
+            }
+        };
+        let source = self
+            .world
+            .get_player(shooter as usize)
+            .map(|player| player.position())
+            .unwrap_or_else(Vector3::zero);
+        let health = target_player.health() - damage.max(0);
+
+        if health <= 0 {
+            let respawn = self.rules.respawn_delay().ceil() as i32;
+            let result = self
+                .world
+                .with_player_mut(target_index, |player, world| {
+                    player.killed_by(world, kill_type, shooter, respawn)
+                })
+                .ok_or_else(|| unknown_player(target_index))?;
+            result?;
+        } else {
+            self.world.with_player_mut(target_index, |player, world| {
+                player.set_hp(world, health, HurtType::Weapon, source);
+            });
+            outcome.targeted.push((
+                target_index as u8,
+                ServerPacket::SetHp {
+                    hp: health.clamp(0, 100) as u8,
+                    hurt_type: 1,
+                    hurt_pos: source,
+                },
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn require_player_for(&self, player_id: i32) -> CoreResult<usize> {
+        if player_id < 0 {
+            return Err(unknown_player(0));
+        }
+        let index = player_id as usize;
+        if self.world.get_player(index).is_none() {
+            return Err(unknown_player(index));
+        }
+        Ok(index)
+    }
+}
+
+fn unknown_player(index: usize) -> CoreError {
+    CoreError::new(
+        "RuntimeError",
+        format!("player {index} does not exist on the server"),
+    )
+}
+
+fn weapon_from_byte(byte: u8) -> CoreResult<WeaponType> {
+    Ok(match byte {
+        0 => WeaponType::Rifle,
+        1 => WeaponType::Smg,
+        2 => WeaponType::Shotgun,
+        other => {
+            return Err(CoreError::new(
+                "RuntimeError",
+                format!("invalid weapon {other}"),
+            ));
+        }
+    })
+}
+
+fn hit_type_from_byte(byte: u8) -> CoreResult<HitType> {
+    Ok(match byte {
+        0 => HitType::Torso,
+        1 => HitType::Head,
+        2 => HitType::Arms,
+        3 => HitType::Legs,
+        4 => HitType::Melee,
+        other => {
+            return Err(CoreError::new(
+                "RuntimeError",
+                format!("invalid hit type {other}"),
+            ));
+        }
+    })
+}
+
+fn is_finite(value: Vector3) -> bool {
+    value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
+}
+
+/// Clamps a client-reported position into the playable volume. Returns `None`
+/// for NaN/infinite input so the packet is dropped.
+fn clamp_position(position: Vector3) -> Option<Vector3> {
+    if !is_finite(position) {
+        return None;
+    }
+    Some(Vector3::make(
+        position.x.clamp(0.0, 511.999),
+        position.y.clamp(0.0, 511.999),
+        position.z.clamp(-512.0, 512.0),
+    ))
+}
+
+fn clamp_block_position(position: IntVector3) -> Option<IntVector3> {
+    if position.x < 0
+        || position.y < 0
+        || position.z < 0
+        || position.x >= 512
+        || position.y >= 512
+        || position.z >= 63
+    {
+        return None;
+    }
+    Some(position)
+}
+
+fn cell_offset(base: IntVector3, dx: i32, dy: i32, dz: i32) -> Option<IntVector3> {
+    clamp_block_position(IntVector3::make(base.x + dx, base.y + dy, base.z + dz))
+}
+
+/// Cells along a 3D line, inclusive of both ends.
+fn line_cells(start: IntVector3, end: IntVector3) -> Vec<IntVector3> {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let dz = end.z - start.z;
+    let steps = dx.abs().max(dy.abs()).max(dz.abs()).min(512);
+    if steps == 0 {
+        return vec![start];
+    }
+    let mut cells = Vec::with_capacity(steps as usize + 1);
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        let cell = IntVector3::make(
+            start.x + (dx as f32 * t).round() as i32,
+            start.y + (dy as f32 * t).round() as i32,
+            start.z + (dz as f32 * t).round() as i32,
+        );
+        if clamp_block_position(cell).is_some() {
+            cells.push(cell);
+        }
+    }
+    cells
+}
+
+/// Vanilla chat limit (`MAX_CHAT_SIZE` minus slack): strip NULs and truncate
+/// to 108 characters.
+fn sanitize_chat(text: &str) -> String {
+    text.chars().filter(|&ch| ch != '\0').take(108).collect()
 }
 
 #[cfg(test)]
@@ -613,6 +1094,69 @@ mod tests {
             packets
                 .iter()
                 .any(|p| matches!(p, ServerPacket::WorldUpdate(_)))
+        );
+    }
+
+    #[test]
+    fn client_packets_mutate_the_authoritative_world() {
+        let mut server = LocalServer::new(GameMap::new());
+        let player = server
+            .spawn_player(0, WeaponType::Rifle, "shooter")
+            .unwrap();
+        let target = server.spawn_player(1, WeaponType::Rifle, "victim").unwrap();
+
+        // Positions are clamped into the map.
+        server
+            .apply_client_packet(
+                player,
+                &ServerPacket::Position(Vector3::make(700.0, -5.0, 10.0)),
+            )
+            .unwrap();
+        let position = server
+            .world()
+            .get_player(player as usize)
+            .unwrap()
+            .position();
+        assert!((0.0..512.0).contains(&position.x));
+        assert!((0.0..512.0).contains(&position.y));
+
+        // Chat is re-attributed to the session's player, not the wire ID.
+        let outcome = server
+            .apply_client_packet(
+                player,
+                &ServerPacket::Chat {
+                    player_id: 99,
+                    chat_type: 0,
+                    text: "hello".to_owned(),
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome.broadcasts.first(),
+            Some(ServerPacket::Chat { player_id, text, .. })
+                if *player_id == player as u8 && text == "hello"
+        ));
+
+        // A headshot kills through the normal player-damage/rules path.
+        let outcome = server.apply_hit(player, target, 1).unwrap();
+        assert!(outcome.targeted.is_empty(), "lethal hits send no SetHp");
+        assert_eq!(
+            server.world().get_player(target as usize).unwrap().health(),
+            0
+        );
+        server.advance(0.0).unwrap();
+        let packets = server.snapshot();
+        assert!(
+            packets.iter().any(|packet| matches!(
+                packet,
+                ServerPacket::KillAction {
+                    victim,
+                    killer,
+                    kill_type: 1,
+                    ..
+                } if *victim == target as u8 && *killer == player as u8
+            )),
+            "no headshot KillAction: {packets:?}"
         );
     }
 }

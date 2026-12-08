@@ -1410,6 +1410,7 @@ version = "0.1.0"
 dependencies = [
  "osp-client",
  "osp-core",
+ "osp-enet",
  "osp-net",
 ]
 
