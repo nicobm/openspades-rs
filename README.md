@@ -213,6 +213,7 @@ reference, clone it separately as described in
 natively (no Flatpak, much faster):
 
 ```bash
+./agent_tools/playtest.py                    # build + play (windowed)
 ./agent_tools/build_native.py                # release build + tests
 ./agent_tools/build_native.py --debug --run  # debug build, then launch
 ./agent_tools/run_native.py                  # launch the release build
