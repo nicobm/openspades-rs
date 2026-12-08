@@ -90,7 +90,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 |---|---|---|---|
 | Window/input (`winit`) | `osp-app` | done | Wayland only |
 | Local match integration | `osp-app` | done | `LocalMatch` input, camera, chunks, audio |
-| Workspace tests | all crates | 316 passing | `cargo test --workspace -j1` |
+| Workspace tests | all crates | 328 passing | `cargo test --workspace -j1` |
 | GPU device (`wgpu`) | `osp-render::device` | done | wgpu 31, Vulkan preferred, OpenGL fallback |
 | Renderer (`GLRenderer`) | `osp-render::renderer` | partial | terrain pipeline, camera, headless render |
 | Map renderer / chunks | `osp-render::terrain` | partial | one-shot voxel mesh; chunk streaming open |
@@ -120,7 +120,7 @@ The original's 68 AngelScript files (~13.7k lines) are rewritten in Rust; none a
 | Procedural synthesis | `osp-audio::synth` | done | gunshots, footsteps, UI, impacts, explosion, reload |
 | Audio device | `osp-audio::device` | done | `cpal`, ALSA/Pulse, graceful fallback |
 | Mixer / pan / resampling | `osp-audio::mixer` | done | stereo voices, equal-power pan, linear resampling |
-| Positional playback | `osp-audio` + `osp-app` | done | distance/pan from `World` event positions |
+| Positional playback | `osp-audio::spatial` | done | distance, equal-power pan, event positions |
 
 ### Wave 7 — packaging and cut-over
 
