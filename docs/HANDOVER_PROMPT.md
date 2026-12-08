@@ -69,7 +69,7 @@ rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
 
 As of the last handover update:
 
-- **392 tests passing** with `cargo test --workspace -j1`, no warnings.
+- **397 tests passing** with `cargo test --workspace -j1`, no warnings.
 - Single-player local match with bots, CTF/TC rules, captures, rounds,
   respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
   block cursor, effects, sky, water and 3D audio.
@@ -87,9 +87,9 @@ As of the last handover update:
 
 ## What to do next, in order
 
-1. **Remote play polish**: interpolate remote world updates (jitter buffer),
-   handle mid-session map changes, broadcast shot events from the server for
-   remote audio/effects, and add team/weapon selection before join.
+1. **Remote play polish**: team/weapon selection before join, mid-session map
+   changes and reconnect, an adaptive jitter buffer, and a remote-server
+   browser in the menu.
 2. **Local match polish**:
    - per-weapon procedural models and muzzle flash,
    - map objects/intel/checkpoint visuals,
