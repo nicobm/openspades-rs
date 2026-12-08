@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use osp_client::game_mode::{CtfGameMode, TcGameMode, TcTerritory};
-use osp_client::physics::{HitType, HurtType, KillType, WeaponType};
+use osp_client::physics::{BlockActionType, HitType, HurtType, KillType, WeaponType};
 use osp_client::{
     GameMap, GameModeType, GameProperties, Grenade, Player, Team, ToolType, World, WorldListener,
 };
@@ -62,8 +62,29 @@ impl KillLog {
     }
 }
 
+/// Block edits emitted by the server-side local player during `World::advance`.
+#[derive(Debug, Clone, Copy)]
+enum LocalBlockAction {
+    One(IntVector3, BlockActionType),
+    Line(IntVector3, IntVector3),
+}
+
+#[derive(Clone, Default)]
+struct BlockLog(Rc<RefCell<Vec<LocalBlockAction>>>);
+
+impl BlockLog {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn drain(&self) -> Vec<LocalBlockAction> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+}
+
 struct KillListener {
     log: KillLog,
+    blocks: BlockLog,
 }
 
 impl WorldListener for KillListener {
@@ -73,6 +94,20 @@ impl WorldListener for KillListener {
             killer: killer_id,
             kill_type,
         });
+    }
+
+    fn local_player_block_action(&mut self, position: IntVector3, action: BlockActionType) {
+        self.blocks
+            .0
+            .borrow_mut()
+            .push(LocalBlockAction::One(position, action));
+    }
+
+    fn local_player_created_line_block(&mut self, start: IntVector3, end: IntVector3) {
+        self.blocks
+            .0
+            .borrow_mut()
+            .push(LocalBlockAction::Line(start, end));
     }
 }
 
@@ -85,6 +120,9 @@ pub struct LocalServer {
     name_counter: usize,
     rules: MatchRules,
     kill_log: KillLog,
+    block_log: BlockLog,
+    /// Block edits applied on behalf of the local player, sent to the client.
+    local_block_events: Vec<ServerPacket>,
     /// Bot weapon-input changes since the last snapshot, broadcast like a
     /// remote player's `WeaponInput` so clients replay bot shots.
     bot_weapon_events: Vec<ServerPacket>,
@@ -161,8 +199,10 @@ impl LocalServer {
         };
 
         let kill_log = KillLog::new();
+        let block_log = BlockLog::new();
         world.set_listener(Some(Box::new(KillListener {
             log: kill_log.clone(),
+            blocks: block_log.clone(),
         })));
 
         Self {
@@ -173,6 +213,8 @@ impl LocalServer {
             name_counter: 0,
             rules,
             kill_log,
+            block_log,
+            local_block_events: Vec::new(),
             bot_weapon_events: Vec::new(),
         }
     }
@@ -369,6 +411,7 @@ impl LocalServer {
         }
 
         self.world.advance(dt)?;
+        self.apply_local_block_actions()?;
         let kills = self.kill_log.drain();
         self.rules.advance(&mut self.world, dt, &kills);
         Ok(())
@@ -575,11 +618,118 @@ impl LocalServer {
         })
     }
 
+    /// Applies block edits emitted by the local player's tool to the
+    /// authoritative world and queues the matching packets for the client.
+    fn apply_local_block_actions(&mut self) -> CoreResult<()> {
+        let Some(index) = self.world.local_player_index() else {
+            return Ok(());
+        };
+        let actions = self.block_log.drain();
+        for action in actions {
+            match action {
+                LocalBlockAction::One(position, action) => {
+                    let color = self
+                        .world
+                        .get_player(index)
+                        .map(|player| player.block_color())
+                        .unwrap_or_default();
+                    match action {
+                        BlockActionType::Create => {
+                            let stocks = self
+                                .world
+                                .get_player(index)
+                                .map(|player| player.num_blocks())
+                                .unwrap_or(0);
+                            if stocks <= 0 {
+                                continue;
+                            }
+                            self.world.create_block(position, color);
+                            self.world
+                                .with_player_mut(index, |player, _| player.used_blocks(1));
+                        }
+                        BlockActionType::Tool => {
+                            self.world.destroy_block(&[position])?;
+                            let spade = self
+                                .world
+                                .get_player(index)
+                                .map(|player| player.tool() == ToolType::Spade)
+                                .unwrap_or(false);
+                            if spade {
+                                self.world
+                                    .with_player_mut(index, |player, _| player.got_block());
+                            }
+                        }
+                        BlockActionType::Dig => {
+                            self.world.destroy_block(&[
+                                position,
+                                IntVector3::make(position.x, position.y, position.z + 1),
+                                IntVector3::make(
+                                    position.x,
+                                    position.y,
+                                    (position.z - 1).max(0),
+                                ),
+                            ])?;
+                        }
+                        BlockActionType::Grenade => {
+                            let mut cells = Vec::with_capacity(27);
+                            for dz in -1..=1 {
+                                for dy in -1..=1 {
+                                    for dx in -1..=1 {
+                                        if let Some(cell) =
+                                            cell_offset(position, dx, dy, dz)
+                                        {
+                                            cells.push(cell);
+                                        }
+                                    }
+                                }
+                            }
+                            self.world.destroy_block(&cells)?;
+                        }
+                    }
+                    self.local_block_events.push(ServerPacket::BlockAction {
+                        player_id: index as u8,
+                        action: action as u8,
+                        position,
+                    });
+                }
+                LocalBlockAction::Line(start, end) => {
+                    let cells = line_cells(start, end);
+                    let stocks = self
+                        .world
+                        .get_player(index)
+                        .map(|player| player.num_blocks())
+                        .unwrap_or(0);
+                    if cells.len() as i32 > stocks {
+                        continue;
+                    }
+                    let color = self
+                        .world
+                        .get_player(index)
+                        .map(|player| player.block_color())
+                        .unwrap_or_default();
+                    for cell in cells {
+                        self.world.create_block(cell, color);
+                    }
+                    self.world.with_player_mut(index, |player, _| {
+                        player.used_blocks(line_cells(start, end).len() as i32)
+                    });
+                    self.local_block_events.push(ServerPacket::BlockLine {
+                        player_id: index as u8,
+                        start,
+                        end,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Per-tick update packet. Round events produced by `advance` are drained
     /// here, followed by a `StateData` refresh when scores or ownership
     /// changed, and finally the world transform update.
     pub fn snapshot(&mut self) -> Vec<ServerPacket> {
         let mut packets = self.rules.take_pending();
+        packets.extend(self.local_block_events.drain(..));
         packets.extend(self.bot_weapon_events.drain(..));
         if self.rules.take_state_dirty() {
             packets.push(ServerPacket::StateData(self.state_data_for(0)));
@@ -668,8 +818,8 @@ impl LocalServer {
 /// Team base centers on the 512×512 map.
 fn team_base_xy(team: i32) -> (i32, i32) {
     match team {
-        0 => (224, 224),
-        _ => (288, 288),
+        0 => (232, 232),
+        _ => (280, 280),
     }
 }
 
@@ -691,7 +841,7 @@ fn ground_position(world: &World, x: i32, y: i32) -> Vector3 {
 
 /// Neutral TC points, spread over the playable area.
 fn terrain_positions(world: &World) -> Vec<Vector3> {
-    const POINTS: [(i32, i32); 5] = [(256, 256), (256, 224), (256, 288), (224, 256), (288, 256)];
+    const POINTS: [(i32, i32); 5] = [(240, 240), (272, 240), (240, 272), (272, 272), (256, 256)];
     POINTS
         .iter()
         .map(|&(x, y)| ground_position(world, x, y))
@@ -808,8 +958,38 @@ impl LocalServer {
                     .map(|player| player.block_color())
                     .unwrap_or_default();
                 match *action {
-                    0 => self.world.create_block(position, color),
-                    1 => self.world.destroy_block(&[position])?,
+                    0 => {
+                        let stocks = self
+                            .world
+                            .get_player(index)
+                            .map(|player| player.num_blocks())
+                            .unwrap_or(0);
+                        if stocks <= 0 {
+                            return Ok(outcome);
+                        }
+                        let replace = self
+                            .world
+                            .map()
+                            .map(|map| map.is_solid_wrapped(position.x, position.y, position.z))
+                            .unwrap_or(false);
+                        self.world.create_block(position, color);
+                        if !replace {
+                            self.world
+                                .with_player_mut(index, |player, _| player.used_blocks(1));
+                        }
+                    }
+                    1 => {
+                        self.world.destroy_block(&[position])?;
+                        let spade = self
+                            .world
+                            .get_player(index)
+                            .map(|player| player.tool() == ToolType::Spade)
+                            .unwrap_or(false);
+                        if spade {
+                            self.world
+                                .with_player_mut(index, |player, _| player.got_block());
+                        }
+                    }
                     2 => {
                         self.world.destroy_block(&[
                             position,
@@ -854,9 +1034,20 @@ impl LocalServer {
                     .get_player(index)
                     .map(|player| player.block_color())
                     .unwrap_or_default();
-                for cell in line_cells(start, end) {
-                    self.world.create_block(cell, color);
+                let cells = line_cells(start, end);
+                let stocks = self
+                    .world
+                    .get_player(index)
+                    .map(|player| player.num_blocks())
+                    .unwrap_or(0);
+                if cells.len() as i32 > stocks {
+                    return Ok(outcome);
                 }
+                for cell in &cells {
+                    self.world.create_block(*cell, color);
+                }
+                self.world
+                    .with_player_mut(index, |player, _| player.used_blocks(cells.len() as i32));
                 outcome.broadcasts.push(ServerPacket::BlockLine {
                     player_id: index as u8,
                     start,

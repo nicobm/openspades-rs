@@ -275,7 +275,18 @@ impl WorldSync {
                     .unwrap_or(self.pending_block_color);
 
                 match action {
-                    0 => self.world.create_block(position, color),
+                    0 => {
+                        let replace = self
+                            .world
+                            .map()
+                            .map(|map| map.is_solid_wrapped(position.x, position.y, position.z))
+                            .unwrap_or(false);
+                        self.world.create_block(position, color);
+                        if !replace {
+                            self.world
+                                .with_player_mut(index, |player, _| player.used_blocks(1));
+                        }
+                    }
                     1 => {
                         self.world.destroy_block(&[position])?;
                         let spade = self

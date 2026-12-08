@@ -37,7 +37,9 @@ use osp_core::math::{IntVector3, Vector3, Vector4, sample_random_float};
 use osp_net::NetEvent;
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
-use osp_render::effects::{EffectInstance, MuzzleFlash, block_axes, block_cursor, muzzle_flash};
+use osp_render::effects::{
+    EffectInstance, MuzzleFlash, block_axes, block_cursor_colored, muzzle_flash,
+};
 use osp_render::models::{
     MapObjectModel, PlayerModel, ViewmodelPose, WeaponKind, team_color, viewmodel_muzzle_posed,
 };
@@ -1815,6 +1817,24 @@ impl Graphics {
     }
 
     /// Weapon shown in the local player's hands, when they are alive.
+    /// Moves the block palette selection and pushes the color to the server.
+    fn cycle_block_color(&mut self, step: i32) {
+        if self.game.local_tool() != Some(ToolType::Block) {
+            return;
+        }
+        let current = self
+            .game
+            .local_player()
+            .map(|player| player.block_color())
+            .unwrap_or(osp_core::math::IntVector3::make(111, 111, 111));
+        let index = osp_client::block_palette_index(current);
+        let next = osp_client::step_block_palette(index, step);
+        let color = osp_client::block_palette()[next];
+        if let Err(err) = self.game.set_block_color(color) {
+            eprintln!("block color error: {err}");
+        }
+    }
+
     fn local_viewmodel(&self) -> Option<WeaponKind> {
         self.game
             .local_player()
@@ -1859,7 +1879,16 @@ impl Graphics {
         if !inside || map.is_solid(target[0], target[1], target[2]) {
             return None;
         }
-        block_cursor(target, [result.normal.x, result.normal.y, result.normal.z])
+        let held = player.block_color();
+        block_cursor_colored(
+            target,
+            [result.normal.x, result.normal.y, result.normal.z],
+            [
+                held.x as f32 / 255.0,
+                held.y as f32 / 255.0,
+                held.z as f32 / 255.0,
+            ],
+        )
     }
 
     /// Animation pose for the first-person viewmodel, derived from local
@@ -2652,6 +2681,26 @@ impl ApplicationHandler for App {
                         graphics.handle_ui_key(&event);
                     }
                     return;
+                }
+
+                if screen == AppScreen::Playing {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        let step = match code {
+                            KeyCode::ArrowLeft => -1,
+                            KeyCode::ArrowRight => 1,
+                            KeyCode::ArrowUp => -8,
+                            KeyCode::ArrowDown => 8,
+                            _ => 0,
+                        };
+                        if step != 0 {
+                            if let Some(graphics) = self.graphics.as_mut() {
+                                if graphics.game.local_tool() == Some(ToolType::Block) {
+                                    graphics.cycle_block_color(step);
+                                    return;
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {

@@ -83,7 +83,7 @@ As of the last handover update:
   the `Connect` menu entry with an address editor, a map-download screen and
   remote input/actions. The local match remains the offline mode.
 - Team/weapon selection works from the menu and `--team`/`--weapon`; the
-  server defaults to the compact 128x128 island (`--map full` for the large
+  server defaults to the compact 64x64 island (`--map full` for the large
   world). Bots aim only at visible enemies, separate, and recover when stuck.
 - The client was validated live against piqueserver 1.4.2 (0.75).
 - Damage feedback, death/limbo screen and the `Tab` scoreboard are done.
@@ -112,7 +112,7 @@ As of the last handover update:
   flips z at the boundary. Water sits at the Z-up bottom (z = 0).
 - Connecting to a stock piqueserver map assumes the original z-down position
   convention; converting remote positions at the network boundary is pending.
-- The local match and server default to the compact 128x128 island; pass
+- The local match and server default to the compact 64x64 island; pass
   `--map full` to use the full procedural world.
 
 ## Deferred — do NOT implement yet

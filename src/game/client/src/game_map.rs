@@ -111,13 +111,13 @@ impl GameMap {
         }
     }
 
-    /// Bounds of the compact test map: a 128x128 playable island centered in
+    /// Bounds of the compact test map: a 64x64 playable island centered in
     /// the 512x512 VOXLAP world, surrounded by a solid wall and open sky.
-    pub const SMALL_MIN: i32 = 192;
-    pub const SMALL_MAX: i32 = 320;
+    pub const SMALL_MIN: i32 = 224;
+    pub const SMALL_MAX: i32 = 288;
 
     /// A compact procedural island for testing: the same 512x512 storage as
-    /// the protocol requires, but only a 128x128 arena is playable. Everything
+    /// the protocol requires, but only a 64x64 arena is playable. Everything
     /// outside is empty and a wall at the boundary keeps players inside.
     pub fn procedural_small() -> Self {
         let mut solid_map = vec![0u64; DEFAULT_WIDTH * DEFAULT_HEIGHT];
@@ -130,9 +130,9 @@ impl GameMap {
                 let fx = x as f32;
                 let fy = y as f32;
                 let height = (8.0
-                    + 3.0 * (fx * 0.10).sin()
-                    + 2.0 * (fy * 0.13).cos()
-                    + 1.5 * ((fx + fy) * 0.07).sin())
+                    + 3.0 * (fx * 0.22).sin()
+                    + 2.0 * (fy * 0.27).cos()
+                    + 1.5 * ((fx + fy) * 0.13).sin())
                 .clamp(2.0, 18.0) as i32;
                 let height = height.clamp(0, DEFAULT_DEPTH as i32 - 1);
                 let index = x as usize + y as usize * DEFAULT_WIDTH;

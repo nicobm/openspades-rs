@@ -205,6 +205,18 @@ impl GameSession {
         }
     }
 
+    /// Sets the block color for the next placement (local server or remote
+    /// client plus a `SetColour` packet).
+    pub fn set_block_color(&mut self, color: osp_core::math::IntVector3) -> CoreResult<()> {
+        match self {
+            Self::Local(match_) => {
+                match_.set_block_color(color);
+                Ok(())
+            }
+            Self::Remote(remote) => remote.set_block_color(color),
+        }
+    }
+
     pub fn advance(&mut self, dt: f32) -> CoreResult<()> {
         match self {
             Self::Local(match_) => match_.advance(dt),
@@ -489,6 +501,14 @@ impl RemoteMatch {
 
     pub fn send_chat(&mut self, text: &str, global: bool) -> CoreResult<()> {
         self.client.send_chat(text, global)
+    }
+
+    pub fn set_block_color(&mut self, color: IntVector3) -> CoreResult<()> {
+        let Some(world) = self.client.world_mut() else {
+            return Err(raise("Cannot set the block color before the map is loaded"));
+        };
+        world.with_local_player_mut(|player, _| player.set_held_block_color(color));
+        self.client.send_held_block_color()
     }
 
     pub fn send_block_action(

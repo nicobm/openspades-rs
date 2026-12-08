@@ -73,6 +73,9 @@ impl LocalMatch {
     ) -> CoreResult<Self> {
         let mut server = LocalServer::new(server_map);
         let local_player_id = server.spawn_player(team, weapon, name)?;
+        server
+            .world_mut()
+            .set_local_player_index(Some(local_player_id as usize));
         server.spawn_default_bots(bot_count)?;
 
         let mut client_world = World::new(server.world().game_properties().clone());
@@ -127,6 +130,16 @@ impl LocalMatch {
                 osp_core::CoreError::new("RuntimeError", "local player does not exist")
             })??;
         Ok(())
+    }
+
+    /// Sets the local player's held block color on the authoritative server.
+    pub fn set_block_color(&mut self, color: osp_core::math::IntVector3) {
+        let _ = self
+            .server
+            .world_mut()
+            .with_player_mut(self.local_player_id as usize, |player, _| {
+                player.set_held_block_color(color);
+            });
     }
 
     /// Starts a reload for the local player on the authoritative server.
@@ -198,6 +211,48 @@ impl LocalMatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use osp_client::ToolType;
+    use osp_core::math::Vector3;
+
+    #[test]
+    fn local_player_can_place_a_block_with_the_block_tool() {
+        let mut game = LocalMatch::new_with_maps(GameMap::new(), GameMap::new(), 0).unwrap();
+        let id = game.local_player_id() as usize;
+        game.set_tool(ToolType::Block).unwrap();
+        game.server_mut()
+            .world_mut()
+            .with_player_mut(id, |player, _| {
+                player.set_position(Vector3::make(64.5, 64.5, 3.0));
+                player.set_orientation(Vector3::make(0.6, 0.0, -0.8));
+            });
+        for _ in 0..3 {
+            game.advance(1.0 / 60.0).unwrap();
+        }
+        let cursor = {
+            let player = game.server().world().get_player(id).unwrap();
+            assert!(player.is_block_cursor_active(), "block cursor is not active");
+            player.block_cursor_pos()
+        };
+        game.set_input(
+            PlayerInput::default(),
+            WeaponInput {
+                primary: true,
+                secondary: false,
+            },
+        )
+        .unwrap();
+        game.advance(1.0 / 60.0).unwrap();
+        game.advance(1.0 / 60.0).unwrap();
+        assert!(
+            game.server()
+                .world()
+                .map()
+                .unwrap()
+                .is_solid(cursor.x, cursor.y, cursor.z),
+            "the block was not created at {cursor:?}"
+        );
+        assert!(game.local_blocks().unwrap() < 50, "block stock did not decrease");
+    }
 
     #[test]
     fn local_match_moves_the_human_player() {

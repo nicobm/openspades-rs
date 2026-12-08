@@ -589,6 +589,30 @@ pub const CURSOR_HIGHLIGHT_COLOR: [f32; 4] = [0.45, 0.85, 1.0, 0.22];
 /// Builds the default block cursor instance for a placement cell and hit
 /// normal. Returns `None` when `normal` is not a single non-zero axis, which
 /// would not describe a placeable face.
+/// Same as [`block_cursor`] but tints the outline with the held block color.
+pub fn block_cursor_colored(
+    block: [i32; 3],
+    normal: [i32; 3],
+    color: [f32; 3],
+) -> Option<EffectInstance> {
+    let mut cursor = block_cursor(block, normal)?;
+    if let EffectInstance::BlockCursor {
+        color: outline,
+        highlight,
+        ..
+    } = &mut cursor
+    {
+        *outline = [color[0], color[1], color[2], CURSOR_COLOR[3]];
+        *highlight = [
+            (color[0] * 1.4).min(1.0),
+            (color[1] * 1.4).min(1.0),
+            (color[2] * 1.4).min(1.0),
+            CURSOR_HIGHLIGHT_COLOR[3],
+        ];
+    }
+    Some(cursor)
+}
+
 pub fn block_cursor(block: [i32; 3], normal: [i32; 3]) -> Option<EffectInstance> {
     let nonzero = normal.iter().filter(|component| **component != 0).count();
     if nonzero != 1 {
