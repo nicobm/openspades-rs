@@ -11,7 +11,9 @@ pub mod headless;
 pub mod models;
 pub mod overlay;
 pub mod renderer;
+pub mod sky;
 pub mod terrain;
+pub mod water;
 
 pub use camera::Camera;
 pub use device::Gpu;
@@ -25,4 +27,9 @@ pub use models::{
 };
 pub use overlay::OverlayRenderer;
 pub use renderer::Renderer;
+pub use sky::{SkyRenderer, SkySettings, sky_color};
 pub use terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh, build_terrain_mesh_region};
+pub use water::{
+    WATER_LEVEL, WATER_SURFACE_OFFSET, WaterMesh, WaterRenderer, WaterSettings, build_water_mesh,
+    default_water_mesh,
+};

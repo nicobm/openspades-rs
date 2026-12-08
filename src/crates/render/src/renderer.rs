@@ -14,7 +14,9 @@ use crate::device::Gpu;
 use crate::effects::{EffectInstance, EffectRenderer};
 use crate::models::{DEPTH_FORMAT, PlayerModel, PlayerModelRenderer, WeaponKind};
 use crate::overlay::OverlayRenderer;
+use crate::sky::{SkyRenderer, SkySettings};
 use crate::terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh_region};
+use crate::water::{WaterRenderer, WaterSettings};
 
 const CHUNK: i32 = 32;
 const CHUNKS_PER_AXIS: i32 = 512 / CHUNK;
@@ -45,6 +47,20 @@ pub struct Renderer {
     models: PlayerModelRenderer,
     /// Short-lived effects (tracers, casings, particles, smoke, falling blocks).
     effects: EffectRenderer,
+    /// Full-screen procedural sky, drawn before the terrain.
+    sky: SkyRenderer,
+    /// Transparent water plane, drawn after the opaque passes.
+    water: WaterRenderer,
+    /// Set by [`Renderer::set_sky_enabled`]; when disabled the terrain pass
+    /// clears the color target itself, as it did before the sky existed.
+    sky_enabled: bool,
+    /// Set by [`Renderer::set_water_enabled`].
+    water_enabled: bool,
+    /// Seconds since the renderer was created, advanced by one 1/60 s step per
+    /// encoded frame unless [`Renderer::set_time`] overrides it.
+    time: f32,
+    /// Encoded frame counter (kept for callers that prefer frame numbers).
+    frame: u64,
 }
 
 impl Renderer {
@@ -195,6 +211,12 @@ impl Renderer {
             overlay: OverlayRenderer::new(device, format),
             models: PlayerModelRenderer::new(device, format),
             effects: EffectRenderer::new(device, format),
+            sky: SkyRenderer::new(device, format),
+            water: WaterRenderer::new(device, format),
+            sky_enabled: true,
+            water_enabled: true,
+            time: 0.0,
+            frame: 0,
         })
     }
 
@@ -235,6 +257,8 @@ impl Renderer {
         }
     }
 
+    /// Changes the fallback clear color and the sky's horizon color. When the
+    /// sky is enabled the horizon color is what the frame starts from.
     pub fn set_clear_color(&mut self, color: [f64; 4]) {
         self.clear = wgpu::Color {
             r: color[0],
@@ -242,6 +266,76 @@ impl Renderer {
             b: color[2],
             a: color[3],
         };
+        let mut settings = *self.sky.settings();
+        settings.horizon_color = [color[0] as f32, color[1] as f32, color[2] as f32];
+        self.sky.set_settings(settings);
+    }
+
+    /// Replaces the sky colors and sun glow.
+    pub fn set_sky_settings(&mut self, settings: SkySettings) {
+        self.sky.set_settings(settings);
+    }
+
+    pub fn sky_settings(&self) -> &SkySettings {
+        self.sky.settings()
+    }
+
+    /// Replaces the water settings, rebuilding the plane when its grid or
+    /// height changed.
+    pub fn set_water_settings(&mut self, device: &wgpu::Device, settings: WaterSettings) {
+        self.water.set_settings(device, settings);
+    }
+
+    pub fn water_settings(&self) -> &WaterSettings {
+        self.water.settings()
+    }
+
+    /// Enables or disables the sky pass. With the sky off, the terrain pass
+    /// clears the color target to [`Renderer::set_clear_color`]'s color.
+    pub fn set_sky_enabled(&mut self, enabled: bool) {
+        self.sky_enabled = enabled;
+    }
+
+    pub fn sky_enabled(&self) -> bool {
+        self.sky_enabled
+    }
+
+    /// Enables or disables the water pass.
+    pub fn set_water_enabled(&mut self, enabled: bool) {
+        self.water_enabled = enabled;
+    }
+
+    pub fn water_enabled(&self) -> bool {
+        self.water_enabled
+    }
+
+    /// Sets the animation clock used by the water shader (seconds). It keeps
+    /// advancing by 1/60 s on every encoded frame after this call.
+    pub fn set_time(&mut self, seconds: f32) {
+        self.time = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Current animation time in seconds.
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
+    /// Number of frames encoded so far.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// Advances the animation clock; called once per encoded frame.
+    fn advance_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+        self.time += 1.0 / 60.0;
+        if !self.time.is_finite() {
+            self.time = 0.0;
+        }
     }
 
     fn ensure_depth(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -260,7 +354,52 @@ impl Renderer {
         &mut self.overlay
     }
 
+    /// Records the full-screen sky pass. It clears the color target, so it
+    /// must be the first pass of the frame; the depth buffer is cleared by the
+    /// terrain pass that follows.
+    pub fn encode_sky(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+    ) {
+        self.sky.encode(queue, encoder, view, size, camera);
+    }
+
+    /// Records the water pass. Call after the opaque passes (terrain, models,
+    /// effects) and before the HUD overlay. The pass tests depth without
+    /// writing it, so land and models hide the surface correctly.
+    pub fn encode_water(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+    ) {
+        if !self.water_enabled {
+            return;
+        }
+        let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+        let view_projection = camera.view_projection(aspect);
+        self.water.encode(
+            queue,
+            encoder,
+            view,
+            &self.depth_view,
+            &view_projection,
+            [camera.position.x, camera.position.y, camera.position.z],
+            self.time,
+        );
+    }
+
     /// Records the terrain pass into `encoder`.
+    ///
+    /// `color_load` selects whether the color target is preserved (`true`, the
+    /// sky already drew into it) or cleared to the fallback color (`false`).
+    /// The depth buffer is always cleared here, once per frame.
     fn encode_terrain(
         &mut self,
         device: &wgpu::Device,
@@ -269,6 +408,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         size: (u32, u32),
         camera: &Camera,
+        color_load: bool,
     ) {
         self.ensure_depth(device, size.0, size.1);
 
@@ -280,6 +420,11 @@ impl Renderer {
             bytemuck::cast_slice(&view_projection.m),
         );
 
+        let color_load_op = if color_load {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(self.clear)
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("terrain pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -287,7 +432,7 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(self.clear),
+                    load: color_load_op,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -312,7 +457,26 @@ impl Renderer {
         }
     }
 
-    /// Encodes one terrain pass into `view`.
+    /// Records the sky (when enabled) followed by the terrain. When the sky is
+    /// on it already cleared the color target; otherwise the terrain pass
+    /// clears it.
+    fn encode_sky_and_terrain(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+    ) {
+        if self.sky_enabled {
+            self.encode_sky(queue, encoder, view, size, camera);
+        }
+        let color_load = self.sky_enabled;
+        self.encode_terrain(device, queue, encoder, view, size, camera, color_load);
+    }
+
+    /// Encodes the sky, the terrain and the transparent water into `view`.
     pub fn encode(
         &mut self,
         device: &wgpu::Device,
@@ -324,11 +488,14 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("terrain frame"),
         });
-        self.encode_terrain(device, queue, &mut encoder, view, size, camera);
+        self.advance_frame();
+        self.encode_sky_and_terrain(device, queue, &mut encoder, view, size, camera);
+        self.encode_water(queue, &mut encoder, view, size, camera);
         encoder.finish()
     }
 
-    /// Encodes one terrain pass followed by an optional HUD overlay pass.
+    /// Encodes the sky, the terrain, the water and an optional HUD overlay
+    /// pass.
     ///
     /// `overlay` is a window-sized UI bitmap (`None` keeps the plain 3D frame,
     /// which is what the headless renderer uses).
@@ -344,7 +511,9 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("terrain + overlay frame"),
         });
-        self.encode_terrain(device, queue, &mut encoder, view, size, camera);
+        self.advance_frame();
+        self.encode_sky_and_terrain(device, queue, &mut encoder, view, size, camera);
+        self.encode_water(queue, &mut encoder, view, size, camera);
         if let Some(bitmap) = overlay {
             self.overlay.upload(device, queue, bitmap);
             self.overlay.encode(&mut encoder, view);
@@ -352,14 +521,15 @@ impl Renderer {
         encoder.finish()
     }
 
-    /// Encodes the terrain, the player models, the first-person viewmodel, the
-    /// short-lived effects and, when `overlay` is given, the 2D HUD into `view`.
+    /// Encodes the sky, the terrain, the player models, the first-person
+    /// viewmodel, the short-lived effects, the transparent water and, when
+    /// `overlay` is given, the 2D HUD into `view`.
     ///
     /// Model passes load the terrain color and depth, so players are correctly
     /// occluded by the world; the viewmodel is drawn afterwards without depth
     /// testing so the local player always sees their gun. Effects are drawn
-    /// after the viewmodel with depth testing but no depth writes, and the HUD
-    /// goes on top last.
+    /// after the viewmodel with depth testing but no depth writes; the water
+    /// plane follows the opaque passes and the HUD goes on top last.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_with_players(
         &mut self,
@@ -376,7 +546,8 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("terrain + models + effects + overlay frame"),
         });
-        self.encode_terrain(device, queue, &mut encoder, view, size, camera);
+        self.advance_frame();
+        self.encode_sky_and_terrain(device, queue, &mut encoder, view, size, camera);
 
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
         let view_projection = camera.view_projection(aspect);
@@ -405,6 +576,9 @@ impl Renderer {
             &self.depth_view,
             &view_projection,
         );
+
+        // Transparent water goes over the opaque world but under the HUD.
+        self.encode_water(queue, &mut encoder, view, size, camera);
 
         if let Some(bitmap) = overlay {
             self.overlay.upload(device, queue, bitmap);
