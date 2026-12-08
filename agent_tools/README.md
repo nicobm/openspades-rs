@@ -14,6 +14,7 @@ much faster during development.
 |---|---|
 | `build_native.py` | `cargo build` the Rust workspace, run the tests, optionally launch the game. |
 | `playtest.py` | Build and launch the windowed game for manual testing (never headless). |
+| `server.py` | Build and run the standalone ENet/UDP server with bots. |
 | `run_native.py` | Launch the natively built binary (builds it first if needed). |
 | `test.py` | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`. |
 
@@ -27,6 +28,8 @@ Examples:
 
 ```bash
 ./agent_tools/playtest.py                    # build + play (windowed)
+./agent_tools/server.py                      # build + run the server (10 bots)
+./agent_tools/server.py --port 32890 --mode tc --bots 16
 ./agent_tools/build_native.py                # release build + tests
 ./agent_tools/build_native.py --debug --run  # debug build, then launch
 ./agent_tools/run_native.py                  # launch the release build
