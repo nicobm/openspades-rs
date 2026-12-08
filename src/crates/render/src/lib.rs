@@ -18,12 +18,13 @@ pub mod water;
 pub use camera::Camera;
 pub use device::Gpu;
 pub use effects::{
-    EffectInstance, EffectMesh, EffectRenderer, EffectVertex, block_axes, build_effect_mesh,
+    CURSOR_COLOR, CURSOR_HIGHLIGHT_COLOR, EffectInstance, EffectMesh, EffectRenderer, EffectVertex,
+    block_axes, block_cursor, build_effect_mesh,
 };
 pub use headless::{HeadlessImage, render as render_headless};
 pub use models::{
-    ModelMesh, ModelVertex, PlayerModel, PlayerModelRenderer, WeaponKind, build_player_mesh,
-    build_player_model, build_viewmodel, team_color,
+    ModelMesh, ModelVertex, PlayerModel, PlayerModelRenderer, ViewmodelPose, WeaponKind,
+    build_player_mesh, build_player_model, build_viewmodel, build_viewmodel_posed, team_color,
 };
 pub use overlay::OverlayRenderer;
 pub use renderer::Renderer;

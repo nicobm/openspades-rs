@@ -33,8 +33,8 @@ use osp_core::bitmap::Bitmap;
 use osp_core::math::{IntVector3, Vector3, Vector4, sample_random_float};
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
-use osp_render::effects::{EffectInstance, block_axes};
-use osp_render::models::{PlayerModel, WeaponKind};
+use osp_render::effects::{EffectInstance, block_axes, block_cursor};
+use osp_render::models::{PlayerModel, ViewmodelPose, WeaponKind};
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{
     BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, Hud, Menu, MenuAction, MenuKey,
@@ -405,6 +405,10 @@ struct Graphics {
     last_frame: Instant,
     step_accumulator: f32,
     cursor_grabbed: bool,
+    /// Decaying mouse-look sway fed to the viewmodel pose (`0..=1`).
+    viewmodel_sway: f32,
+    /// Decaying firing recoil impulse fed to the viewmodel pose (`0..=1`).
+    viewmodel_recoil: f32,
 }
 
 /// Which UI surface, if any, currently captures keyboard input.
@@ -482,6 +486,8 @@ impl Graphics {
             last_frame: Instant::now(),
             step_accumulator: 0.0,
             cursor_grabbed: false,
+            viewmodel_sway: 0.0,
+            viewmodel_recoil: 0.0,
         };
         graphics.push_startup_help();
         graphics.sync_camera();
@@ -900,6 +906,12 @@ impl Graphics {
             steps += 1;
         }
 
+        // Viewmodel impulses decay exponentially; a fresh fire or mouse turn
+        // re-arms them through `spawn_effects`/`turn_local_player`.
+        let decay = (-6.0 * dt.clamp(0.0, 0.1)).exp();
+        self.viewmodel_sway = (self.viewmodel_sway * decay).clamp(0.0, 1.0);
+        self.viewmodel_recoil = (self.viewmodel_recoil - dt.clamp(0.0, 0.1) * 5.0).clamp(0.0, 1.0);
+
         let dirty = self.game.client_world_mut().take_dirty_chunks();
         if !dirty.is_empty() {
             if let Some(map) = self.game.client_world().map() {
@@ -945,6 +957,70 @@ impl Graphics {
             .local_player()
             .filter(|player| player.is_alive())
             .map(|player| model_weapon(player.weapon_type(), player.tool()))
+    }
+
+    /// Placement preview for the Block tool: ray-casts from the local eye along
+    /// the look direction and returns a cursor at the empty cell in front of
+    /// the hit face. Returns `None` when no map is loaded, the tool is not
+    /// Block, the ray starts inside a block, the hit is farther than the build
+    /// reach, or the target cell is outside the map or already solid.
+    fn local_block_cursor(&self) -> Option<EffectInstance> {
+        let player = self.game.local_player()?;
+        if !player.is_alive() || player.tool() != ToolType::Block {
+            return None;
+        }
+        let eye = self.game.local_eye()?;
+        let front = self.game.local_front()?.normalize();
+        let map = self.game.client_world().map()?;
+        let result = map.cast_ray2(eye, front, 96);
+        if !result.hit || result.start_solid {
+            return None;
+        }
+        // Keep the preview within the intended reach (OpenSpades builds nearby).
+        if (result.hit_pos - eye).length() > 12.0 {
+            return None;
+        }
+        // The hit normal points back toward the eye, so adding it to the hit
+        // cell yields the empty placement cell.
+        let target = [
+            result.hit_block.x + result.normal.x,
+            result.hit_block.y + result.normal.y,
+            result.hit_block.z + result.normal.z,
+        ];
+        let inside = target[0] >= 0
+            && target[1] >= 0
+            && target[2] >= 0
+            && (target[0] as usize) < map.width()
+            && (target[1] as usize) < map.height()
+            && (target[2] as usize) < map.depth();
+        if !inside || map.is_solid(target[0], target[1], target[2]) {
+            return None;
+        }
+        block_cursor(target, [result.normal.x, result.normal.y, result.normal.z])
+    }
+
+    /// Animation pose for the first-person viewmodel, derived from local
+    /// movement, the walk cycle, reload state, crouch and the decaying
+    /// mouse/fire impulses.
+    fn viewmodel_pose(&self) -> ViewmodelPose {
+        let Some(player) = self.game.local_player() else {
+            return ViewmodelPose::default();
+        };
+        let velocity = player.velocity();
+        let speed = (velocity.x * velocity.x + velocity.y * velocity.y).sqrt();
+        let moving = (speed / 6.0).clamp(0.0, 1.0);
+        let reload = if player.weapon().is_reloading() {
+            player.weapon().get_reload_progress().clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        ViewmodelPose {
+            bob: player.get_walk_animation_progress() * (0.25 + 0.75 * moving),
+            sway: self.viewmodel_sway,
+            recoil: self.viewmodel_recoil,
+            reload,
+            crouch: if player.input().crouch { 1.0 } else { 0.0 },
+        }
     }
 
     /// The local player's ears: eye position and look direction.
@@ -1042,6 +1118,9 @@ impl Graphics {
                     else {
                         continue;
                     };
+                    if player == self.game.local_player_id() {
+                        self.viewmodel_recoil = 1.0;
+                    }
                     let muzzle = eye + front * 0.35;
                     let fly = (right + Vector3::make(0.0, 0.0, 0.55)).normalize();
                     self.entities
@@ -1253,6 +1332,9 @@ impl Graphics {
                 LocalEntity::Corpse(_) => {}
             }
         }
+        if let Some(cursor) = self.local_block_cursor() {
+            effects.push(cursor);
+        }
         effects
     }
 
@@ -1291,6 +1373,8 @@ impl Graphics {
             .with_player_mut(index, |player, _world| {
                 player.turn(longitude, latitude);
             });
+        self.viewmodel_sway =
+            (self.viewmodel_sway + (longitude.abs() + latitude.abs()) * 10.0).clamp(0.0, 1.0);
     }
 
     fn grab_cursor(&mut self) {
@@ -1706,12 +1790,18 @@ impl ApplicationHandler for App {
                     } else {
                         Vec::new()
                     };
+                    let viewmodel_pose = if screen == AppScreen::Playing {
+                        graphics.viewmodel_pose()
+                    } else {
+                        ViewmodelPose::default()
+                    };
                     let hud_bitmap = graphics.hud_bitmap.as_ref();
-                    if let Err(err) = graphics.renderer.draw_with_players(
+                    if let Err(err) = graphics.renderer.draw_with_players_posed(
                         &mut graphics.gpu,
                         &graphics.camera,
                         &players,
                         viewmodel,
+                        &viewmodel_pose,
                         &effects,
                         hud_bitmap,
                     ) {

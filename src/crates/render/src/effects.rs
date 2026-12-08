@@ -10,6 +10,11 @@
 //! One dynamic vertex/index buffer is reused across frames and grown on
 //! demand. The pipeline uses straight alpha blending and tests depth without
 //! writing it, so effects are occluded by the world but do not hide each other.
+//!
+//! [`EffectInstance::BlockCursor`] is the block-placement preview: a thin
+//! outline cube around the target cell plus a translucent highlight on the
+//! shared face of the hit block. It goes through the same pass, so it inherits
+//! the alpha blend, depth test and missing depth writes described above.
 
 use osp_core::math::Matrix4;
 
@@ -29,6 +34,26 @@ pub const SPRITE_VERTICES: usize = 6;
 pub const SPRITE_INDICES: usize = 24;
 /// A falling block chunk is a box.
 pub const BLOCK_FACES: usize = 6;
+/// A block cursor is an outline cube made of twelve thin edge boxes plus one
+/// quad highlighting the hit face.
+pub const CURSOR_EDGES: usize = 12;
+/// Quads contributed by the outline cube (one box per edge).
+pub const CURSOR_EDGE_QUADS: usize = CURSOR_EDGES * BLOCK_FACES;
+/// Quads contributed by the face highlight.
+pub const CURSOR_HIGHLIGHT_QUADS: usize = 1;
+/// Total quads of a full block cursor.
+pub const CURSOR_QUADS: usize = CURSOR_EDGE_QUADS + CURSOR_HIGHLIGHT_QUADS;
+/// Half thickness of an outline edge, in world units.
+pub const CURSOR_EDGE_HALF_THICKNESS: f32 = 0.012;
+/// The outline sits slightly outside the cell to avoid z-fighting with the
+/// terrain faces it wraps.
+pub const CURSOR_OUTLINE_EXPANSION: f32 = 0.002;
+/// Inset of the face highlight so the outline stays visible around it.
+pub const CURSOR_FACE_INSET: f32 = 0.06;
+/// Offset of the highlight toward the cursor interior, away from the hit block.
+pub const CURSOR_FACE_OFFSET: f32 = 0.004;
+
+const IDENTITY_AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// One effect vertex: world-space position and straight-alpha color.
 #[repr(C)]
@@ -81,6 +106,18 @@ pub enum EffectInstance {
         axes: [[f32; 3]; 3],
         color: [f32; 4],
     },
+    /// The block-placement preview: a hollow outline cube around the target
+    /// cell (`block`, integer cell coordinates) and a translucent quad on the
+    /// face shared with the hit block. `normal` is the hit normal, pointing
+    /// from the hit block toward the placement cell.
+    BlockCursor {
+        block: [i32; 3],
+        normal: [i32; 3],
+        /// Outline color (usually mostly opaque).
+        color: [f32; 4],
+        /// Face highlight color (usually much more transparent).
+        highlight: [f32; 4],
+    },
 }
 
 impl EffectInstance {
@@ -90,6 +127,10 @@ impl EffectInstance {
             EffectInstance::Tracer { .. } | EffectInstance::Smoke { .. } => TRACER_QUADS * 2,
             EffectInstance::Sprite { .. } => SPRITE_INDICES / 3,
             EffectInstance::Block { .. } => BLOCK_FACES * 2,
+            EffectInstance::BlockCursor { normal, .. } => {
+                let highlight = if normal == &[0, 0, 0] { 0 } else { 1 };
+                (CURSOR_EDGE_QUADS + highlight) * 2
+            }
         }
     }
 }
@@ -334,6 +375,102 @@ fn push_block(
     }
 }
 
+/// Appends a block placement cursor: twelve thin boxes forming the outline of
+/// the cell `block` and a flat quad on the face shared with the hit block.
+///
+/// `block` uses integer cell coordinates (the cell spans `block..block + 1`);
+/// `normal` is the hit normal that produced the placement cell and may be any
+/// non-zero integer axis vector. A zero normal draws only the outline.
+fn push_block_cursor(
+    mesh: &mut EffectMesh,
+    block: [i32; 3],
+    normal: [i32; 3],
+    color: [f32; 4],
+    highlight: [f32; 4],
+) {
+    let base = [block[0] as f32, block[1] as f32, block[2] as f32];
+    let center = [base[0] + 0.5, base[1] + 0.5, base[2] + 0.5];
+    let reach = 0.5 + CURSOR_OUTLINE_EXPANSION;
+
+    // Twelve edges: four per axis, running along that axis at the corners of
+    // the other two.
+    for axis in 0..3 {
+        let tangent_a = (axis + 1) % 3;
+        let tangent_b = (axis + 2) % 3;
+        for sign_a in [-1.0, 1.0] {
+            for sign_b in [-1.0, 1.0] {
+                let mut half = [CURSOR_EDGE_HALF_THICKNESS; 3];
+                half[axis] = reach;
+                let mut offset = [0.0; 3];
+                offset[tangent_a] = sign_a * reach;
+                offset[tangent_b] = sign_b * reach;
+                push_block(mesh, add(center, offset), half, IDENTITY_AXES, color);
+            }
+        }
+    }
+
+    // The highlight lies on the face shared with the hit block: the cell face
+    // opposite the normal, pushed slightly into the cursor so it wins the depth
+    // test against the hit block's face.
+    let axis = normal
+        .iter()
+        .position(|component| *component != 0)
+        .unwrap_or(0);
+    let sign = normal[axis].signum() as f32;
+    if sign != 0.0 {
+        let normal_f = {
+            let mut n = [0.0; 3];
+            n[axis] = sign;
+            n
+        };
+        let face_center = sub(center, scale(normal_f, 0.5 - CURSOR_FACE_OFFSET));
+        let u = {
+            let mut v = [0.0; 3];
+            v[(axis + 1) % 3] = 1.0;
+            v
+        };
+        let v = {
+            let mut w = [0.0; 3];
+            w[(axis + 2) % 3] = 1.0;
+            w
+        };
+        let half = (0.5 - CURSOR_FACE_INSET).max(0.0);
+        let u = scale(u, half);
+        let v = scale(v, half);
+        push_quad(
+            mesh,
+            [
+                sub(sub(face_center, u), v),
+                sub(add(face_center, u), v),
+                add(add(face_center, u), v),
+                add(sub(face_center, u), v),
+            ],
+            highlight,
+        );
+    }
+}
+
+/// Default outline color of the block placement cursor.
+pub const CURSOR_COLOR: [f32; 4] = [0.45, 0.85, 1.0, 0.85];
+/// Default face-highlight color: subtle and heavily transparent.
+pub const CURSOR_HIGHLIGHT_COLOR: [f32; 4] = [0.45, 0.85, 1.0, 0.22];
+
+/// Builds the default block cursor instance for a placement cell and hit
+/// normal. Returns `None` when `normal` is not a single non-zero axis, which
+/// would not describe a placeable face.
+pub fn block_cursor(block: [i32; 3], normal: [i32; 3]) -> Option<EffectInstance> {
+    let nonzero = normal.iter().filter(|component| **component != 0).count();
+    if nonzero != 1 {
+        return None;
+    }
+    Some(EffectInstance::BlockCursor {
+        block,
+        normal,
+        color: CURSOR_COLOR,
+        highlight: CURSOR_HIGHLIGHT_COLOR,
+    })
+}
+
 /// Builds the whole effect mesh for a frame. Empty input yields an empty mesh.
 pub fn build_effect_mesh(effects: &[EffectInstance]) -> EffectMesh {
     let mut mesh = EffectMesh::default();
@@ -361,6 +498,12 @@ pub fn build_effect_mesh(effects: &[EffectInstance]) -> EffectMesh {
                 axes,
                 color,
             } => push_block(&mut mesh, *center, *half_extents, *axes, *color),
+            EffectInstance::BlockCursor {
+                block,
+                normal,
+                color,
+                highlight,
+            } => push_block_cursor(&mut mesh, *block, *normal, *color, *highlight),
         }
     }
     mesh
@@ -722,6 +865,76 @@ mod tests {
         assert!(shades.iter().any(|v| (*v - 0.5).abs() < 1e-4));
         assert!(shades.iter().any(|v| (*v - 0.5 * 0.45).abs() < 1e-4));
         assert!(mesh.vertices.iter().all(|v| v.color[3] == 1.0));
+    }
+
+    fn cursor() -> EffectInstance {
+        block_cursor([10, 20, 30], [0, 0, 1]).expect("axis normal builds a cursor")
+    }
+
+    #[test]
+    fn block_cursor_builds_outline_and_face_highlight() {
+        let mesh = build_effect_mesh(&[cursor()]);
+        assert_eq!(mesh.vertices.len(), CURSOR_QUADS * VERTICES_PER_QUAD);
+        assert_eq!(mesh.indices.len(), CURSOR_QUADS * INDICES_PER_QUAD);
+        assert_eq!(mesh.indices.len() / 3, cursor().triangle_count());
+
+        // The cursor wraps exactly the target cell, with a small margin.
+        for axis in 0..3 {
+            let min = mesh
+                .vertices
+                .iter()
+                .map(|v| v.position[axis])
+                .fold(f32::MAX, f32::min);
+            let max = mesh
+                .vertices
+                .iter()
+                .map(|v| v.position[axis])
+                .fold(f32::MIN, f32::max);
+            let cell = [10.0, 20.0, 30.0][axis];
+            assert!(min <= cell + 0.1, "axis {axis} min {min}");
+            assert!(max >= cell + 0.9, "axis {axis} max {max}");
+            assert!(min >= cell - 0.1, "axis {axis} min {min} leaks out");
+            assert!(max <= cell + 1.1, "axis {axis} max {max} leaks out");
+        }
+
+        // The last quad is the highlight, on the face shared with the hit
+        // block: the -Z face of the cell for a +Z normal.
+        let highlight = &mesh.vertices[mesh.vertices.len() - VERTICES_PER_QUAD..];
+        for vertex in highlight {
+            assert!((vertex.position[2] - 30.0).abs() < 0.01);
+            assert!((vertex.color[3] - CURSOR_HIGHLIGHT_COLOR[3]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn block_cursor_highlight_follows_the_normal() {
+        let top = block_cursor([0, 0, 0], [1, 0, 0]).unwrap();
+        let mesh = build_effect_mesh(&[top]);
+        let highlight = &mesh.vertices[mesh.vertices.len() - VERTICES_PER_QUAD..];
+        // A +X normal highlights the -X face of the cell.
+        for vertex in highlight {
+            assert!((vertex.position[0] - 0.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn block_cursor_without_a_normal_draws_only_the_outline() {
+        let effect = EffectInstance::BlockCursor {
+            block: [1, 2, 3],
+            normal: [0, 0, 0],
+            color: WHITE,
+            highlight: WHITE,
+        };
+        let mesh = build_effect_mesh(&[effect]);
+        assert_eq!(mesh.vertices.len(), CURSOR_EDGE_QUADS * VERTICES_PER_QUAD);
+        assert_eq!(effect.triangle_count(), CURSOR_EDGE_QUADS * 2);
+    }
+
+    #[test]
+    fn block_cursor_rejects_non_axis_normals() {
+        assert!(block_cursor([0, 0, 0], [0, 0, 0]).is_none());
+        assert!(block_cursor([0, 0, 0], [1, 1, 0]).is_none());
+        assert!(block_cursor([0, 0, 0], [0, 1, 0]).is_some());
     }
 
     #[test]

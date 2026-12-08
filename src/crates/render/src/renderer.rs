@@ -12,7 +12,7 @@ use wgpu::util::DeviceExt;
 use crate::camera::Camera;
 use crate::device::Gpu;
 use crate::effects::{EffectInstance, EffectRenderer};
-use crate::models::{DEPTH_FORMAT, PlayerModel, PlayerModelRenderer, WeaponKind};
+use crate::models::{DEPTH_FORMAT, PlayerModel, PlayerModelRenderer, ViewmodelPose, WeaponKind};
 use crate::overlay::OverlayRenderer;
 use crate::sky::{SkyRenderer, SkySettings};
 use crate::terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh_region};
@@ -543,6 +543,36 @@ impl Renderer {
         effects: &[EffectInstance],
         overlay: Option<&osp_core::bitmap::Bitmap>,
     ) -> wgpu::CommandBuffer {
+        self.encode_with_players_posed(
+            device,
+            queue,
+            view,
+            size,
+            camera,
+            players,
+            viewmodel,
+            &ViewmodelPose::default(),
+            effects,
+            overlay,
+        )
+    }
+
+    /// Like [`Renderer::encode_with_players`], but animates the first-person
+    /// viewmodel with `pose` (walk bob, mouse sway, recoil, reload, crouch).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_players_posed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+        players: &[PlayerModel],
+        viewmodel: Option<WeaponKind>,
+        pose: &ViewmodelPose,
+        effects: &[EffectInstance],
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> wgpu::CommandBuffer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("terrain + models + effects + overlay frame"),
         });
@@ -562,7 +592,7 @@ impl Renderer {
             );
         }
         if let Some(kind) = viewmodel {
-            self.models.update_viewmodel(device, kind);
+            self.models.update_viewmodel_posed(device, kind, pose);
             let projection = camera.projection_matrix(aspect);
             self.models
                 .encode_viewmodel(queue, &mut encoder, view, &projection);
@@ -624,13 +654,37 @@ impl Renderer {
         effects: &[EffectInstance],
         overlay: Option<&osp_core::bitmap::Bitmap>,
     ) -> Result<(), String> {
+        self.draw_with_players_posed(
+            gpu,
+            camera,
+            players,
+            viewmodel,
+            &ViewmodelPose::default(),
+            effects,
+            overlay,
+        )
+    }
+
+    /// Like [`Renderer::draw_with_players`], but animates the local viewmodel
+    /// with `pose`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_players_posed(
+        &mut self,
+        gpu: &mut Gpu,
+        camera: &Camera,
+        players: &[PlayerModel],
+        viewmodel: Option<WeaponKind>,
+        pose: &ViewmodelPose,
+        effects: &[EffectInstance],
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> Result<(), String> {
         let Some(frame) = gpu.acquire()? else {
             return Ok(());
         };
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let command = self.encode_with_players(
+        let command = self.encode_with_players_posed(
             &gpu.device,
             &gpu.queue,
             &view,
@@ -638,6 +692,7 @@ impl Renderer {
             camera,
             players,
             viewmodel,
+            pose,
             effects,
             overlay,
         );

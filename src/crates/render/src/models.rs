@@ -73,6 +73,26 @@ pub enum WeaponKind {
     None,
 }
 
+/// Animation input for the first-person viewmodel.
+///
+/// All fields are zero in the rest pose; nonzero values are applied as small
+/// view-space offsets and rotations. The app derives them from the local
+/// player each frame, but the builder stays pure so it can be tested without a
+/// GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ViewmodelPose {
+    /// Walk-cycle phase in radians; drives vertical bob and a small roll.
+    pub bob: f32,
+    /// Recent mouse-look sway in `0..=1`; shifts and yaws the model.
+    pub sway: f32,
+    /// Firing recoil impulse in `0..=1`; kicks the model up and back.
+    pub recoil: f32,
+    /// Reload progress in `0..=1`; dips and rotates the model.
+    pub reload: f32,
+    /// Crouch amount in `0..=1`; lowers the model slightly.
+    pub crouch: f32,
+}
+
 /// Visual input for one player model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerModel {
@@ -241,6 +261,44 @@ impl Xform {
     fn rotate_x(angle: f32, pivot: [f32; 3]) -> Self {
         let (s, c) = angle.sin_cos();
         let m = [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]];
+        let rot = Xform {
+            m,
+            t: [0.0, 0.0, 0.0],
+        };
+        let translated = rot.apply(pivot);
+        Xform {
+            m,
+            t: [
+                pivot[0] - translated[0],
+                pivot[1] - translated[1],
+                pivot[2] - translated[2],
+            ],
+        }
+    }
+
+    /// Rotation around the local Y axis, around `pivot`.
+    fn rotate_y(angle: f32, pivot: [f32; 3]) -> Self {
+        let (s, c) = angle.sin_cos();
+        let m = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
+        let rot = Xform {
+            m,
+            t: [0.0, 0.0, 0.0],
+        };
+        let translated = rot.apply(pivot);
+        Xform {
+            m,
+            t: [
+                pivot[0] - translated[0],
+                pivot[1] - translated[1],
+                pivot[2] - translated[2],
+            ],
+        }
+    }
+
+    /// Rotation around the local Z axis, around `pivot`.
+    fn rotate_z(angle: f32, pivot: [f32; 3]) -> Self {
+        let (s, c) = angle.sin_cos();
+        let m = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
         let rot = Xform {
             m,
             t: [0.0, 0.0, 0.0],
@@ -499,13 +557,55 @@ fn push_held_weapon(mesh: &mut ModelMesh, body: &Xform, kind: WeaponKind, z: f32
 // First-person viewmodel
 // ---------------------------------------------------------------------------
 
+/// View-space transform for a [`ViewmodelPose`].
+///
+/// The pivot is roughly the grip of the gun: rotating around it makes recoil
+/// and reload read as the weapon moving, not the whole screen. Every term is
+/// zero for the default pose, so the transform is exactly the identity.
+fn viewmodel_transform(pose: &ViewmodelPose) -> Xform {
+    let sway = pose.sway.clamp(0.0, 1.0);
+    let recoil = pose.recoil.clamp(0.0, 1.0);
+    let reload = pose.reload.clamp(0.0, 1.0);
+    let crouch = pose.crouch.clamp(0.0, 1.0);
+
+    // Walk bob: a small vertical/roll oscillation with the step phase.
+    let bob_x = pose.bob.sin() * 0.010;
+    let bob_y = (pose.bob * 2.0).sin() * 0.006;
+
+    let translate = [
+        bob_x + sway * 0.025,
+        bob_y + recoil * 0.030 - reload * 0.120 - crouch * 0.050,
+        recoil * 0.060,
+    ];
+
+    let pivot = [0.26, -0.20, -0.50];
+    let rotation = Xform::rotate_x(recoil * 0.15 + reload * 0.55, pivot)
+        .then(&Xform::rotate_y(sway * 0.09, pivot))
+        .then(&Xform::rotate_z(
+            pose.bob.sin() * 0.010 - sway * 0.05,
+            pivot,
+        ));
+
+    Xform::translate(translate).then(&rotation)
+}
+
 /// Builds the first-person model in **view space**: X right, Y up, -Z forward.
 ///
 /// The renderer projects it with the camera's projection matrix only, so the
 /// model stays attached to the camera and is drawn on top of the world.
+/// This is the rest pose; use [`build_viewmodel_posed`] to animate it.
 pub fn build_viewmodel(kind: WeaponKind) -> ModelMesh {
+    build_viewmodel_posed(kind, &ViewmodelPose::default())
+}
+
+/// Builds the first-person model with a [`ViewmodelPose`] applied.
+///
+/// The pose is a small view-space transform of the whole weapon: walk bob,
+/// mouse sway, firing recoil, reload dip and crouch offset. A default pose
+/// reproduces [`build_viewmodel`] exactly.
+pub fn build_viewmodel_posed(kind: WeaponKind, pose: &ViewmodelPose) -> ModelMesh {
     let mut mesh = ModelMesh::default();
-    let xf = Xform::IDENTITY;
+    let xf = viewmodel_transform(pose);
     let metal = scaled(GUNMETAL, 1.15);
 
     match kind {
@@ -854,7 +954,17 @@ impl PlayerModelRenderer {
 
     /// Rebuilds the first-person viewmodel buffer.
     pub fn update_viewmodel(&mut self, device: &wgpu::Device, weapon: WeaponKind) {
-        let mesh = build_viewmodel(weapon);
+        self.update_viewmodel_posed(device, weapon, &ViewmodelPose::default());
+    }
+
+    /// Rebuilds the first-person viewmodel buffer with an animation pose.
+    pub fn update_viewmodel_posed(
+        &mut self,
+        device: &wgpu::Device,
+        weapon: WeaponKind,
+        pose: &ViewmodelPose,
+    ) {
+        let mesh = build_viewmodel_posed(weapon, pose);
         let (vertices, indices, count) = create_model_buffers(device, &mesh, "viewmodel vertices");
         self.viewmodel_vertices = vertices;
         self.viewmodel_indices = indices;
@@ -1130,6 +1240,82 @@ mod tests {
         assert_ne!(rifle, shotgun);
         let spade = build_viewmodel(WeaponKind::Spade);
         assert_ne!(rifle, spade);
+    }
+
+    #[test]
+    fn default_pose_matches_the_rest_viewmodel() {
+        for kind in [WeaponKind::Rifle, WeaponKind::Spade, WeaponKind::Block] {
+            assert_eq!(
+                build_viewmodel(kind),
+                build_viewmodel_posed(kind, &ViewmodelPose::default())
+            );
+        }
+    }
+
+    #[test]
+    fn viewmodel_pose_terms_move_the_model() {
+        let rest = build_viewmodel(WeaponKind::Rifle);
+        let poses = [
+            ViewmodelPose {
+                bob: 1.7,
+                ..Default::default()
+            },
+            ViewmodelPose {
+                sway: 1.0,
+                ..Default::default()
+            },
+            ViewmodelPose {
+                recoil: 1.0,
+                ..Default::default()
+            },
+            ViewmodelPose {
+                reload: 1.0,
+                ..Default::default()
+            },
+            ViewmodelPose {
+                crouch: 1.0,
+                ..Default::default()
+            },
+        ];
+        for pose in poses {
+            let posed = build_viewmodel_posed(WeaponKind::Rifle, &pose);
+            assert_eq!(posed.vertices.len(), rest.vertices.len());
+            assert!(rest.vertices.iter().zip(&posed.vertices).any(|(a, b)| {
+                (a.position[0] - b.position[0]).abs() > 1e-4
+                    || (a.position[1] - b.position[1]).abs() > 1e-4
+                    || (a.position[2] - b.position[2]).abs() > 1e-4
+            }));
+        }
+    }
+
+    #[test]
+    fn viewmodel_pose_keeps_the_model_in_front_of_the_eye() {
+        let pose = ViewmodelPose {
+            bob: 3.0,
+            sway: 1.0,
+            recoil: 1.0,
+            reload: 1.0,
+            crouch: 1.0,
+        };
+        let mesh = build_viewmodel_posed(WeaponKind::Rifle, &pose);
+        assert!(!mesh.is_empty());
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| v.position[2] < 0.0 && v.position[2] > -1.5)
+        );
+    }
+
+    #[test]
+    fn empty_viewmodel_stays_empty_with_a_pose() {
+        let pose = ViewmodelPose {
+            bob: 1.0,
+            sway: 0.5,
+            recoil: 1.0,
+            reload: 0.5,
+            crouch: 1.0,
+        };
+        assert!(build_viewmodel_posed(WeaponKind::None, &pose).is_empty());
     }
 
     #[test]
