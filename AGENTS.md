@@ -34,6 +34,25 @@ algorithm.
 - Packet layouts, ENet framing and map formats must match the wire behavior,
   not just compile.
 
+## ENet netcode
+
+The transport is a pure-Rust reimplementation of **ENet**, by Lee Salzman and
+contributors (MIT license, <https://github.com/lsalzman/enet>). In the
+OpenSpades checkout it is vendored at `Sources/ENet` with its own `LICENSE`.
+
+- Rust lives in `src/game/enet`: `protocol.rs` (wire structs and command
+  codec), `range.rs` (adaptive order-2 PPM range coder), `client.rs` and
+  `server.rs` (handshake, reliable channels, ACKs, retransmission,
+  fragmentation, compression and timeouts).
+- When changing framing, constants or the range coder, read the matching
+  `Sources/ENet/protocol.c`, `compress.c`, `peer.c` or `host.c` and port the
+  behavior exactly (ENet fields are network byte order).
+- Never replace it with `enet-sys` or link the C library: no C/C++ in the
+  game binary.
+- Verification: the byte-exact `CONNECT` datagram test captured from libenet,
+  range-coder tests, the 127.0.0.1 client↔server loopback tests, and live
+  interoperability with piqueserver 1.4.2 (0.75).
+
 The port's own rules are in [`src/RULES.md`](src/RULES.md); decisions are in
 [`src/DECISIONS.md`](src/DECISIONS.md); the port plan and status are in
 [`src/MAP.md`](src/MAP.md); the next-session handover is in
