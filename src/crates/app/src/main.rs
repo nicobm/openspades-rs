@@ -25,9 +25,9 @@ use osp_audio::device::AudioEngine;
 use osp_audio::spatial::{Listener, spatialize};
 use osp_audio::synth::Sfx;
 use osp_client::{
-    BlockHitAction, BuildFailureReason, FallingBlock, GameMap, GunCasing, LocalEntity,
+    BlockHitAction, BuildFailureReason, FallingBlock, GameMap, GunCasing, HitType, LocalEntity,
     LocalEntityList, ParticleSpriteEntity, PlayerInput, SmokeSpriteEntity, SmokeType, ToolType,
-    Tracer, WeaponInput, WeaponType, WorldListener,
+    Tracer, WeaponInput, WeaponType, WorldListener, game_mode::CtfGameMode,
 };
 use osp_core::bitmap::Bitmap;
 use osp_core::math::{IntVector3, Vector3, Vector4, sample_random_float};
@@ -37,8 +37,8 @@ use osp_render::effects::{EffectInstance, block_axes, block_cursor};
 use osp_render::models::{PlayerModel, ViewmodelPose, WeaponKind};
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{
-    BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, Hud, Menu, MenuAction, MenuKey,
-    Panel, Preferences, Rect, View,
+    BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, DamageFeedback, Hud, Menu,
+    MenuAction, MenuKey, Panel, Preferences, Rect, Scoreboard, View,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -232,6 +232,18 @@ enum EffectSpawn {
 struct AudioQueue {
     events: Arc<Mutex<Vec<SoundEvent>>>,
     effects: Arc<Mutex<Vec<EffectSpawn>>>,
+    feedback: Arc<Mutex<FeedbackSignals>>,
+    local_player_id: i32,
+}
+
+/// One-frame combat feedback signals produced by world events and consumed by
+/// the HUD painter on the next refresh.
+#[derive(Debug, Default)]
+struct FeedbackSignals {
+    /// The local player landed a hit (or a kill) this frame.
+    hit_marker: bool,
+    /// The player who most recently killed the local player, if known.
+    killer_id: Option<i32>,
 }
 
 impl AudioQueue {
@@ -334,6 +346,33 @@ impl WorldListener for AudioQueue {
         }
     }
 
+    fn bullet_hit_player(
+        &mut self,
+        hurt_player_id: i32,
+        _hit_type: HitType,
+        _hit_pos: Vector3,
+        by_player_id: i32,
+    ) {
+        // The local player landed a shot on someone else: show a hit marker.
+        if by_player_id == self.local_player_id && hurt_player_id != self.local_player_id {
+            self.feedback.lock().unwrap().hit_marker = true;
+        }
+    }
+
+    fn player_killed_player(
+        &mut self,
+        killer_id: i32,
+        victim_id: i32,
+        _kill_type: osp_client::KillType,
+    ) {
+        if killer_id == self.local_player_id && victim_id != self.local_player_id {
+            self.feedback.lock().unwrap().hit_marker = true;
+        }
+        if victim_id == self.local_player_id && killer_id != victim_id {
+            self.feedback.lock().unwrap().killer_id = Some(killer_id);
+        }
+    }
+
     fn local_player_hurt(
         &mut self,
         _hurt_type: osp_client::HurtType,
@@ -388,6 +427,20 @@ struct Graphics {
     game: osp_server::LocalMatch,
     camera: Camera,
     hud: Hud,
+    /// Decaying hurt ring, hit marker and the death/limbo screen.
+    damage: DamageFeedback,
+    /// Drawn while the scoreboard key is held.
+    scoreboard: Scoreboard,
+    /// Combat feedback signals raised by world events.
+    feedback: Arc<Mutex<FeedbackSignals>>,
+    /// Whether the scoreboard is currently held open.
+    scoreboard_visible: bool,
+    /// Last observed local health, used to spot damage between frames.
+    previous_health: Option<i32>,
+    /// Whether the local player was alive on the previous frame.
+    was_alive: bool,
+    /// Remaining death/limbo seconds, counted down by the UI.
+    death_seconds: f32,
     console: Console,
     chat: ChatLog,
     preferences: Preferences,
@@ -449,6 +502,7 @@ impl Graphics {
         game: osp_server::LocalMatch,
         audio_queue: Arc<Mutex<Vec<SoundEvent>>>,
         effect_queue: Arc<Mutex<Vec<EffectSpawn>>>,
+        feedback: Arc<Mutex<FeedbackSignals>>,
         renderer: Renderer,
     ) -> Result<Self, String> {
         let audio = match AudioEngine::new() {
@@ -473,6 +527,13 @@ impl Graphics {
             game,
             camera: Camera::default(),
             hud: Hud::new(),
+            damage: DamageFeedback::new(),
+            scoreboard: Scoreboard::new(),
+            feedback,
+            scoreboard_visible: false,
+            previous_health: None,
+            was_alive: true,
+            death_seconds: 0.0,
             console: Console::new(),
             chat: ChatLog::new(),
             preferences: Preferences::default(),
@@ -543,6 +604,8 @@ impl Graphics {
                     let scale = height / MIN_HUD_HEIGHT as usize;
                     let font = BitmapFont::with_scale(scale.clamp(1, 3));
                     self.hud.font = font;
+                    self.damage.font = font;
+                    self.scoreboard.font = font;
                     self.console.font = font;
                     self.chat.font = font;
                     self.preferences.font = font;
@@ -574,8 +637,36 @@ impl Graphics {
         self.ui_elapsed += dt;
         self.console.tick(dt);
         self.chat.prune(self.ui_elapsed);
+        self.damage.tick(dt);
 
-        self.hud.health = self.game.local_health().unwrap_or(0).max(0);
+        // Consume the one-frame combat signals raised by world events.
+        let (hit_marker, killer_id) = {
+            let mut signals = self.feedback.lock().unwrap();
+            let hit_marker = signals.hit_marker;
+            signals.hit_marker = false;
+            (hit_marker, signals.killer_id.take())
+        };
+        if hit_marker {
+            self.damage.trigger_hit_marker();
+        }
+        if let Some(killer_id) = killer_id {
+            let name = self
+                .game
+                .client_world()
+                .player_persistent(killer_id.max(0) as usize)
+                .map(|persistent| persistent.name.trim().to_owned())
+                .filter(|name| !name.is_empty());
+            self.damage.set_killer(name);
+        }
+
+        let health = self.game.local_health().unwrap_or(0).max(0);
+        if let Some(previous) = self.previous_health {
+            if health < previous {
+                self.damage.trigger_hurt((previous - health) as f32);
+            }
+        }
+        self.previous_health = Some(health);
+        self.hud.health = health;
         self.hud.max_health = self.hud.max_health.max(1);
         if let Some((clip, stock)) = self.game.local_ammo() {
             self.hud.clip = clip.max(0) as u32;
@@ -583,11 +674,35 @@ impl Graphics {
         }
         self.hud.blocks = self.game.local_blocks().unwrap_or(0).max(0) as u32;
         self.hud.grenades = self.game.local_grenades().unwrap_or(0).max(0) as u32;
-        self.hud.alive = self
+        let alive = self
             .game
             .local_player()
             .map(|player| player.is_alive())
             .unwrap_or(false);
+
+        // Death starts a limbo countdown; respawn clears the transient state.
+        if self.was_alive && !alive {
+            let world = self.game.client_world();
+            let remaining = world
+                .get_local_player()
+                .map(|player| (player.respawn_time() - world.get_time()).max(0.0))
+                .unwrap_or(0.0);
+            self.death_seconds = if remaining > 0.0 { remaining } else { 3.0 };
+        }
+        if alive {
+            if !self.was_alive {
+                self.damage.set_killer(None::<String>);
+                self.death_seconds = 0.0;
+            }
+        } else {
+            self.death_seconds = (self.death_seconds - dt).max(0.0);
+        }
+        self.was_alive = alive;
+        self.hud.alive = alive;
+
+        if self.scoreboard_visible {
+            self.refresh_scoreboard();
+        }
 
         let tool = self.game.local_tool();
         let font = self.hud.font;
@@ -674,6 +789,17 @@ impl Graphics {
             font.draw_text(bitmap, HUD_MARGIN, HUD_MARGIN, &label, accent);
         }
 
+        // Damage feedback and the death/limbo screen sit above the HUD.
+        self.damage.draw(bitmap);
+        if !alive {
+            self.damage.draw_death_screen(bitmap, self.death_seconds);
+        }
+
+        // The scoreboard is held open over the damage layer.
+        if self.scoreboard_visible {
+            self.scoreboard.draw(bitmap);
+        }
+
         // Chat log sits above the bottom-left HUD block.
         if !self.chat.is_empty() || self.chat.is_input_open() {
             self.chat.draw(bitmap, now);
@@ -683,6 +809,56 @@ impl Graphics {
         }
         if self.ui_mode == UiMode::Preferences {
             self.preferences.draw(bitmap);
+        }
+    }
+
+    /// Rebuilds the scoreboard from the client world: team headers and scores
+    /// from the world/game mode, players and persistent kills from the world.
+    fn refresh_scoreboard(&mut self) {
+        let world = self.game.client_world();
+        let ctf = world
+            .get_mode()
+            .and_then(|mode| mode.as_any().downcast_ref::<CtfGameMode>());
+
+        self.scoreboard.clear_players();
+        for team_index in 0..2 {
+            let team = world.get_team(team_index as i32);
+            let score = ctf
+                .map(|ctf| ctf.team(team_index as usize).score)
+                .unwrap_or(0);
+            let color = Color::rgb(
+                team.color.x.clamp(0, 255) as u8,
+                team.color.y.clamp(0, 255) as u8,
+                team.color.z.clamp(0, 255) as u8,
+            );
+            self.scoreboard
+                .set_team(team_index as usize, team.name.clone(), score, color);
+        }
+
+        let local = world.local_player_index();
+        for index in 0..world.num_player_slots() {
+            let Some(player) = world.get_player(index) else {
+                continue;
+            };
+            let team = player.team_id();
+            if !(0..2).contains(&team) {
+                continue;
+            }
+            let persistent = world.player_persistent(index);
+            let name = persistent
+                .map(|persistent| persistent.name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("PLAYER {}", index));
+            let kills = persistent
+                .map(|persistent| persistent.kills.max(0) as u32)
+                .unwrap_or(0);
+            self.scoreboard.push_player(
+                team as usize,
+                name,
+                kills,
+                player.is_alive(),
+                Some(index) == local,
+            );
         }
     }
 
@@ -1526,11 +1702,15 @@ impl App {
         // and to the local effect spawner.
         let audio_queue = Arc::new(Mutex::new(Vec::new()));
         let effect_queue = Arc::new(Mutex::new(Vec::new()));
+        let feedback = Arc::new(Mutex::new(FeedbackSignals::default()));
+        let local_player_id = game.local_player_id();
         game.server_mut()
             .world_mut()
             .set_listener(Some(Box::new(AudioQueue {
                 events: audio_queue.clone(),
                 effects: effect_queue.clone(),
+                feedback: feedback.clone(),
+                local_player_id,
             })));
 
         let renderer = Renderer::new(
@@ -1538,12 +1718,21 @@ impl App {
             game.client_world().map().expect("local match has a map"),
         )?;
 
-        let graphics = Graphics::new(gpu, window, game, audio_queue, effect_queue, renderer)?;
+        let graphics = Graphics::new(
+            gpu,
+            window,
+            game,
+            audio_queue,
+            effect_queue,
+            feedback,
+            renderer,
+        )?;
         self.camera = graphics.camera;
         self.graphics = Some(graphics);
         eprintln!(
             "controls: WASD move, Space jump, Ctrl crouch, Shift sprint, V sneak, \
-             1-4 tools, R reload, mouse fire, T/Y chat, ` console, F1 preferences, Esc menu"
+             1-4 tools, R reload, mouse fire, hold Tab scoreboard, T/Y chat, ` console, \
+             F1 preferences, Esc menu"
         );
         Ok(())
     }
@@ -1767,6 +1956,8 @@ impl ApplicationHandler for App {
                 let suppressed = HashSet::new();
                 let ui_active = ui_active || screen == AppScreen::Menu;
                 let keys = if ui_active { &suppressed } else { &self.keys };
+                let scoreboard_visible =
+                    screen == AppScreen::Playing && !ui_active && self.keys.contains(&KeyCode::Tab);
                 let primary = self.mouse_primary && !ui_active;
                 let secondary = self.mouse_secondary && !ui_active;
                 if let Some(graphics) = self.graphics.as_mut() {
@@ -1775,6 +1966,7 @@ impl ApplicationHandler for App {
                         .as_secs_f32()
                         .min(0.1);
                     graphics.last_frame = now;
+                    graphics.scoreboard_visible = scoreboard_visible;
                     if screen == AppScreen::Playing {
                         graphics.update_world(keys, primary, secondary, dt);
                     }
