@@ -1308,6 +1308,7 @@ dependencies = [
  "osp-client",
  "osp-codec",
  "osp-core",
+ "osp-net",
  "osp-render",
  "osp-server",
  "osp-ui",

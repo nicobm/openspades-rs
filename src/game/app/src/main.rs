@@ -8,6 +8,8 @@
 //! `--headless` renders one frame offscreen (no window) and writes a PNG, which
 //! is what CI and low-resource development machines use.
 
+mod session;
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -25,12 +27,13 @@ use osp_audio::device::AudioEngine;
 use osp_audio::spatial::{Listener, spatialize};
 use osp_audio::synth::Sfx;
 use osp_client::{
-    BlockHitAction, BuildFailureReason, FallingBlock, GameMap, GunCasing, HitType, LocalEntity,
-    LocalEntityList, ParticleSpriteEntity, PlayerInput, SmokeSpriteEntity, SmokeType, ToolType,
-    Tracer, WeaponInput, WeaponType, WorldListener, game_mode::CtfGameMode,
+    BlockActionType, BlockHitAction, BuildFailureReason, FallingBlock, GameMap, Grenade, GunCasing,
+    HitType, LocalEntity, LocalEntityList, ParticleSpriteEntity, PlayerInput, SmokeSpriteEntity,
+    SmokeType, ToolType, Tracer, WeaponInput, WeaponType, WorldListener, game_mode::CtfGameMode,
 };
 use osp_core::bitmap::Bitmap;
 use osp_core::math::{IntVector3, Vector3, Vector4, sample_random_float};
+use osp_net::NetEvent;
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
 use osp_render::effects::{EffectInstance, MuzzleFlash, block_axes, block_cursor, muzzle_flash};
@@ -40,6 +43,8 @@ use osp_ui::{
     BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, DamageFeedback, Hud, Menu,
     MenuAction, MenuKey, Panel, Preferences, Rect, Scoreboard, View,
 };
+
+use session::{GameSession, SessionPhase};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FIXED_DT: f32 = 1.0 / 60.0;
@@ -80,11 +85,13 @@ fn print_help(program: &str) {
     println!("  --camera X,Y,Z,YAW,PITCH  Camera for the headless render");
     println!("  --audio-test            Play one synthesized sound and exit");
     println!("  --bots N                Bots in the local match (default 10)");
+    println!("  --connect ADDRESS       Connect to an aos://HOST:PORT:0.75 server");
     println!();
     println!("Wayland only. WASD move, Space jump, Ctrl crouch, Shift sprint,");
     println!("V sneak, 1-4 tools, R reload, mouse look/fire, Esc menu.");
     println!("T global chat, Y team chat, ` console, F1 preferences.");
     println!("Menu: Up/Down select, Enter activate; mouse hover/click works.");
+    println!("Connect: type/paste an aos:// address, Enter connects, Esc cancels.");
 }
 
 struct Options {
@@ -96,6 +103,9 @@ struct Options {
     region: Option<Region>,
     camera: Camera,
     bots: usize,
+    /// Server address given with `--connect`; connected right after the window
+    /// and GPU are ready.
+    connect: Option<String>,
 }
 
 impl Default for Options {
@@ -113,6 +123,7 @@ impl Default for Options {
             region: Some((128, 128, 256, 256)),
             camera,
             bots: 10,
+            connect: None,
         }
     }
 }
@@ -193,6 +204,14 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                         .ok_or_else(|| "--camera needs a value".to_owned())?,
                 )?;
             }
+            "--connect" => {
+                i += 1;
+                options.connect = Some(
+                    args.get(i)
+                        .ok_or_else(|| "--connect needs an aos:// address".to_owned())?
+                        .clone(),
+                );
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
@@ -237,6 +256,17 @@ enum EffectSpawn {
     Explosion { position: Vector3 },
     /// A chunk of blocks broke off the map.
     FallingBlocks { blocks: Vec<IntVector3> },
+    /// The local player placed, dug or destroyed a block.
+    BlockAction {
+        position: IntVector3,
+        action: BlockActionType,
+    },
+    /// The local player drew a line of blocks.
+    BlockLine { start: IntVector3, end: IntVector3 },
+    /// The local player threw a grenade.
+    GrenadeThrown(Grenade),
+    /// A locally predicted shot hit another player.
+    HitPlayer { target: u8, hit_type: HitType },
 }
 
 #[derive(Clone)]
@@ -301,8 +331,21 @@ impl WorldListener for AudioQueue {
         self.push(SoundKind::Sfx(Sfx::Reload), Some(player_id), None);
     }
 
-    fn player_threw_grenade(&mut self, player_id: i32, _grenade: Option<&osp_client::Grenade>) {
+    fn player_threw_grenade(&mut self, player_id: i32, grenade: Option<&Grenade>) {
         self.push(SoundKind::Sfx(Sfx::UiClick), Some(player_id), None);
+        // The remote client predicts the throw; the app forwards the exact
+        // grenade to the server. The local match already owns it.
+        if let Some(grenade) = grenade {
+            self.push_effect(EffectSpawn::GrenadeThrown(*grenade));
+        }
+    }
+
+    fn local_player_block_action(&mut self, position: IntVector3, action: BlockActionType) {
+        self.push_effect(EffectSpawn::BlockAction { position, action });
+    }
+
+    fn local_player_created_line_block(&mut self, start: IntVector3, end: IntVector3) {
+        self.push_effect(EffectSpawn::BlockLine { start, end });
     }
 
     fn player_hit_block_with_spade(
@@ -360,13 +403,18 @@ impl WorldListener for AudioQueue {
     fn bullet_hit_player(
         &mut self,
         hurt_player_id: i32,
-        _hit_type: HitType,
+        hit_type: HitType,
         _hit_pos: Vector3,
         by_player_id: i32,
     ) {
-        // The local player landed a shot on someone else: show a hit marker.
+        // The local player landed a shot on someone else: show a hit marker and
+        // report the client-detected hit to a remote server.
         if by_player_id == self.local_player_id && hurt_player_id != self.local_player_id {
             self.feedback.lock().unwrap().hit_marker = true;
+            self.push_effect(EffectSpawn::HitPlayer {
+                target: hurt_player_id.clamp(0, u8::MAX as i32) as u8,
+                hit_type,
+            });
         }
     }
 
@@ -402,6 +450,27 @@ impl WorldListener for AudioQueue {
 // Graphics / game state
 // ---------------------------------------------------------------------------
 
+/// Builds the offline match and routes its authoritative world events
+/// (footsteps, shots, hits) to audio and to the local effect spawner.
+fn build_local_match(
+    bots: usize,
+    audio_queue: &Arc<Mutex<Vec<SoundEvent>>>,
+    effect_queue: &Arc<Mutex<Vec<EffectSpawn>>>,
+    feedback: &Arc<Mutex<FeedbackSignals>>,
+) -> Result<osp_server::LocalMatch, String> {
+    let mut game = osp_server::LocalMatch::new_with_bots(bots).map_err(|e| e.to_string())?;
+    let local_player_id = game.local_player_id();
+    game.server_mut()
+        .world_mut()
+        .set_listener(Some(Box::new(AudioQueue {
+            events: audio_queue.clone(),
+            effects: effect_queue.clone(),
+            feedback: feedback.clone(),
+            local_player_id,
+        })));
+    Ok(game)
+}
+
 fn tool_name(tool: ToolType) -> &'static str {
     match tool {
         ToolType::Spade => "SPADE",
@@ -435,7 +504,21 @@ struct Graphics {
     /// Short-lived client entities (tracers, casings, particles, smoke,
     /// falling blocks) simulated against the client map.
     entities: LocalEntityList,
-    game: osp_server::LocalMatch,
+    /// Offline local match or a remote ENet session.
+    game: GameSession,
+    /// Bot count used to rebuild the offline match when leaving a server.
+    bots: usize,
+    /// Renderer generation of the map currently meshed; rebuilt when a remote
+    /// map finishes downloading.
+    render_map_generation: u64,
+    /// Whether the network world listener was attached to the remote world.
+    remote_listener_attached: bool,
+    /// Address text shown by the Connect editor.
+    connect_input: String,
+    /// Validation error shown under the Connect editor.
+    connect_error: Option<String>,
+    /// Whether the app should connect right after startup (`--connect`).
+    pending_connect: Option<String>,
     camera: Camera,
     hud: Hud,
     /// Decaying hurt ring, hit marker and the death/limbo screen.
@@ -455,7 +538,8 @@ struct Graphics {
     console: Console,
     chat: ChatLog,
     preferences: Preferences,
-    /// Top-level screen: the startup/main menu or the live local match.
+    /// Top-level screen: the startup/main menu, the connection screen or the
+    /// live match.
     screen: AppScreen,
     /// Startup/main menu model, valid while `screen` is [`AppScreen::Menu`].
     menu: Menu,
@@ -485,6 +569,8 @@ enum UiMode {
     ChatTeam,
     Console,
     Preferences,
+    /// Server-address editor opened from the menu.
+    Connect,
 }
 
 /// Top-level application screen.
@@ -492,7 +578,9 @@ enum UiMode {
 enum AppScreen {
     /// Startup/main menu drawn over the 3D scene; gameplay is paused.
     Menu,
-    /// The local match with its HUD and overlays.
+    /// Connecting to (or downloading the map of) a remote server.
+    Loading,
+    /// A local or remote match with its HUD and overlays.
     Playing,
 }
 
@@ -504,7 +592,10 @@ impl UiMode {
 
     /// Whether the overlay consumes text and editing keys.
     const fn is_text_input(self) -> bool {
-        matches!(self, Self::ChatGlobal | Self::ChatTeam | Self::Console)
+        matches!(
+            self,
+            Self::ChatGlobal | Self::ChatTeam | Self::Console | Self::Connect
+        )
     }
 }
 
@@ -512,11 +603,13 @@ impl Graphics {
     fn new(
         gpu: Gpu,
         window: Arc<Window>,
-        game: osp_server::LocalMatch,
+        game: GameSession,
+        bots: usize,
         audio_queue: Arc<Mutex<Vec<SoundEvent>>>,
         effect_queue: Arc<Mutex<Vec<EffectSpawn>>>,
         feedback: Arc<Mutex<FeedbackSignals>>,
         renderer: Renderer,
+        connect_input: Option<String>,
     ) -> Result<Self, String> {
         let audio = match AudioEngine::new() {
             Ok(engine) => {
@@ -529,6 +622,11 @@ impl Graphics {
             }
         };
 
+        let (connect_input, pending_connect) = match connect_input {
+            Some(text) => (text.clone(), Some(text)),
+            None => ("aos://127.0.0.1:32887:0.75".to_owned(), None),
+        };
+
         let mut graphics = Self {
             window,
             gpu,
@@ -538,6 +636,12 @@ impl Graphics {
             effect_queue,
             entities: LocalEntityList::new(),
             game,
+            bots,
+            render_map_generation: 0,
+            remote_listener_attached: false,
+            connect_input,
+            connect_error: None,
+            pending_connect,
             camera: Camera::default(),
             hud: Hud::new(),
             damage: DamageFeedback::new(),
@@ -697,9 +801,12 @@ impl Graphics {
         // Death starts a limbo countdown; respawn clears the transient state.
         if self.was_alive && !alive {
             let world = self.game.client_world();
+            // Remote respawn deadlines use the server's clock, which can be
+            // ahead of the freshly loaded client world; clamp to a sane limbo
+            // length instead of showing a minute-long countdown.
             let remaining = world
                 .get_local_player()
-                .map(|player| (player.respawn_time() - world.get_time()).max(0.0))
+                .map(|player| (player.respawn_time() - world.get_time()).clamp(0.0, 10.0))
                 .unwrap_or(0.0);
             self.death_seconds = if remaining > 0.0 { remaining } else { 3.0 };
         }
@@ -782,14 +889,38 @@ impl Graphics {
         };
 
         // The startup screen is a menu over the frozen 3D scene: no HUD.
-        // Preferences replaces the menu panel while it is open.
+        // Preferences and the Connect editor replace the menu panel while
+        // they are open.
         if self.screen == AppScreen::Menu {
             if self.ui_mode == UiMode::Preferences {
                 self.preferences.draw(bitmap);
+            } else if self.ui_mode == UiMode::Connect {
+                Self::draw_connect_editor(
+                    bitmap,
+                    self.hud.font,
+                    &self.connect_input,
+                    self.connect_error.as_deref(),
+                    self.ui_elapsed,
+                );
             } else {
                 self.menu_panel.draw(bitmap);
                 self.menu.draw(bitmap);
             }
+            return;
+        }
+
+        // The connection screen replaces the HUD until the match starts.
+        if self.screen == AppScreen::Loading {
+            Self::draw_loading(
+                bitmap,
+                self.hud.font,
+                self.game.phase(),
+                self.game.error(),
+                self.game.status_string(),
+                self.game.map_progress(),
+                self.game.map_size(),
+                self.game.map_received_bytes(),
+            );
             return;
         }
 
@@ -876,6 +1007,170 @@ impl Graphics {
         }
     }
 
+    /// Paints the Connect address editor over the menu.
+    fn draw_connect_editor(
+        bitmap: &mut Bitmap,
+        font: BitmapFont,
+        input: &str,
+        error: Option<&str>,
+        elapsed: f32,
+    ) {
+        let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
+        let panel_width = (width - 80).clamp(360, 640);
+        let panel_height = 190;
+        let rect = Rect::new(
+            (width - panel_width) / 2,
+            (height - panel_height) / 2,
+            panel_width,
+            panel_height,
+        );
+        let mut panel =
+            Panel::new(Color::rgba(8, 13, 19, 235)).with_border(Color::rgba(140, 155, 170, 235), 1);
+        panel.layout(rect);
+        panel.draw(bitmap);
+
+        let x = rect.x + 18;
+        font.draw_text(
+            bitmap,
+            x,
+            rect.y + 16,
+            "CONNECT TO A SERVER",
+            Color::rgb(250, 220, 120),
+        );
+        font.draw_text(
+            bitmap,
+            x,
+            rect.y + 46,
+            "AOS ADDRESS:",
+            Color::rgba(160, 168, 176, 230),
+        );
+        let caret = if elapsed % 1.0 < 0.5 { "_" } else { " " };
+        let address = format!("{input}{caret}");
+        font.draw_text(bitmap, x, rect.y + 64, &address, Color::WHITE);
+
+        if let Some(error) = error {
+            font.draw_text(
+                bitmap,
+                x,
+                rect.y + 98,
+                &error.to_uppercase(),
+                Color::rgb(235, 110, 100),
+            );
+        }
+        font.draw_text(
+            bitmap,
+            x,
+            rect.y + 126,
+            "EXAMPLE aos://127.0.0.1:32887:0.75",
+            Color::rgba(140, 150, 160, 220),
+        );
+        font.draw_text(
+            bitmap,
+            x,
+            rect.y + 150,
+            "ENTER CONNECT   ESC CANCEL",
+            Color::rgba(190, 200, 210, 235),
+        );
+    }
+
+    /// Paints the connection/map-download screen.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_loading(
+        bitmap: &mut Bitmap,
+        font: BitmapFont,
+        phase: SessionPhase,
+        error: Option<&str>,
+        status_string: Option<&str>,
+        map_progress: Option<f32>,
+        map_size: u32,
+        map_received: u64,
+    ) {
+        let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
+        let panel_width = (width - 80).clamp(360, 620);
+        let panel_height = 210;
+        let rect = Rect::new(
+            (width - panel_width) / 2,
+            (height - panel_height) / 2,
+            panel_width,
+            panel_height,
+        );
+        let mut panel =
+            Panel::new(Color::rgba(8, 13, 19, 235)).with_border(Color::rgba(140, 155, 170, 235), 1);
+        panel.layout(rect);
+        panel.draw(bitmap);
+
+        let x = rect.x + 18;
+        let failed = phase == SessionPhase::Failed;
+        let title = if failed {
+            "CONNECTION FAILED"
+        } else {
+            "CONNECTING"
+        };
+        font.draw_text(
+            bitmap,
+            x,
+            rect.y + 16,
+            title,
+            if failed {
+                Color::rgb(235, 110, 100)
+            } else {
+                Color::rgb(250, 220, 120)
+            },
+        );
+
+        let status = error
+            .or(status_string)
+            .unwrap_or("Waiting for the server")
+            .to_uppercase();
+        font.draw_text(bitmap, x, rect.y + 46, &status, Color::WHITE);
+
+        if !failed && phase == SessionPhase::ReceivingMap {
+            let progress = map_progress.unwrap_or_else(|| {
+                if map_size > 0 {
+                    (map_received as f32 / map_size as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            });
+            let bar = Rect::new(x, rect.y + 78, rect.width - 36, 16);
+            let mut background = Panel::new(Color::rgba(20, 26, 33, 255))
+                .with_border(Color::rgba(90, 105, 120, 230), 1);
+            background.layout(bar);
+            background.draw(bitmap);
+            let fill_width = (bar.width as f32 * progress).round() as i32;
+            if fill_width > 0 {
+                let mut fill = Panel::new(Color::rgba(80, 150, 220, 255));
+                fill.layout(Rect::new(bar.x, bar.y, fill_width, bar.height));
+                fill.draw(bitmap);
+            }
+            font.draw_text(
+                bitmap,
+                x,
+                rect.y + 106,
+                &format!(
+                    "MAP {} / {} B  {:.0}%",
+                    map_received,
+                    map_size,
+                    progress * 100.0
+                ),
+                Color::rgba(180, 190, 200, 235),
+            );
+        }
+
+        let footer = if failed {
+            "ESC RETURN TO MENU"
+        } else {
+            "ESC CANCEL"
+        };
+        font.draw_text(
+            bitmap,
+            x,
+            rect.y + 160,
+            footer,
+            Color::rgba(190, 200, 210, 235),
+        );
+    }
+
     // ------------------------------------------------------------------
     // UI input
     // ------------------------------------------------------------------
@@ -894,7 +1189,7 @@ impl Graphics {
             UiMode::ChatGlobal => self.chat.open_input(ChatKind::Global),
             UiMode::ChatTeam => self.chat.open_input(ChatKind::Team),
             UiMode::Console => self.console.clear_input(),
-            UiMode::Preferences | UiMode::Game => {}
+            UiMode::Connect | UiMode::Preferences | UiMode::Game => {}
         }
         let was_active = self.ui_mode.is_active();
         self.ui_mode = mode;
@@ -908,24 +1203,208 @@ impl Graphics {
         }
     }
 
-    /// Enters the local match from the menu and captures the pointer.
+    /// Enters the match (local or remote) and captures the pointer.
     fn start_game(&mut self) {
         self.screen = AppScreen::Playing;
         self.ui_mode = UiMode::Game;
         self.chat.cancel_input();
         self.console.clear_input();
         self.step_accumulator = 0.0;
+        self.previous_health = None;
+        self.was_alive = true;
+        self.death_seconds = 0.0;
         self.grab_cursor();
     }
 
-    /// Leaves the match for the startup menu and frees the pointer.
+    /// Starts (or restarts) the offline match and enters it.
+    fn start_local_game(&mut self) -> Result<(), String> {
+        if !matches!(self.game, GameSession::Local(_)) {
+            let local = build_local_match(
+                self.bots,
+                &self.audio_queue,
+                &self.effect_queue,
+                &self.feedback,
+            )?;
+            self.game = GameSession::Local(local);
+            self.remote_listener_attached = false;
+        }
+        self.start_game();
+        Ok(())
+    }
+
+    /// Opens the server-address editor from the menu.
+    fn open_connect_editor(&mut self) {
+        self.connect_error = None;
+        self.ui_mode = UiMode::Connect;
+        self.release_cursor();
+    }
+
+    /// Replaces the current match with a remote session and shows the loading
+    /// screen. Address errors stay in the editor; connection errors surface on
+    /// the loading screen.
+    fn connect_to(&mut self, text: &str) -> Result<(), String> {
+        let session = GameSession::connect(text)?;
+        self.game.disconnect();
+        self.game = session;
+        self.connect_input = text.trim().to_owned();
+        self.connect_error = None;
+        self.remote_listener_attached = false;
+        self.screen = AppScreen::Loading;
+        self.ui_mode = UiMode::Game;
+        self.chat.cancel_input();
+        self.console.clear_input();
+        self.step_accumulator = 0.0;
+        self.previous_health = None;
+        self.was_alive = true;
+        self.death_seconds = 0.0;
+        self.release_cursor();
+        Ok(())
+    }
+
+    /// Pumps the connection while the loading screen is shown and enters the
+    /// match once the server has created the local player.
+    fn update_loading(&mut self, dt: f32) {
+        if let Err(err) = self.game.advance(dt.clamp(0.0, 0.1)) {
+            eprintln!("connection error: {err}");
+        }
+        self.sync_remote_listener();
+        self.drain_net_events();
+        if self.game.phase().is_playing() {
+            self.start_game();
+        }
+    }
+
+    /// Leaves the match for the startup menu and frees the pointer. A remote
+    /// connection is dropped and the offline match is rebuilt behind the menu.
     fn show_menu(&mut self) {
+        if self.game.is_remote() {
+            self.game.disconnect();
+            match build_local_match(
+                self.bots,
+                &self.audio_queue,
+                &self.effect_queue,
+                &self.feedback,
+            ) {
+                Ok(local) => {
+                    self.game = GameSession::Local(local);
+                    self.remote_listener_attached = false;
+                }
+                Err(err) => eprintln!("could not restart the offline match: {err}"),
+            }
+        }
         self.screen = AppScreen::Menu;
         self.ui_mode = UiMode::Game;
         self.chat.cancel_input();
         self.console.clear_input();
         self.menu.select(0);
+        self.previous_health = None;
+        self.was_alive = true;
+        self.death_seconds = 0.0;
         self.release_cursor();
+    }
+
+    /// Rebuilds the terrain renderer when a downloaded remote map appears.
+    fn sync_render_map(&mut self) -> Result<(), String> {
+        let generation = self.game.map_generation();
+        if generation == self.render_map_generation {
+            return Ok(());
+        }
+        let Some(map) = self.game.client_world().map() else {
+            return Ok(());
+        };
+        match Renderer::new(&self.gpu, map) {
+            Ok(renderer) => {
+                self.renderer = renderer;
+                self.entities = LocalEntityList::new();
+                self.render_map_generation = generation;
+                Ok(())
+            }
+            Err(err) => {
+                // Avoid rebuilding every frame if the map cannot be meshed.
+                self.render_map_generation = generation;
+                Err(err)
+            }
+        }
+    }
+
+    /// Attaches the audio/effect listener to the remote world once its local
+    /// player exists (the world is only created after the map download).
+    fn sync_remote_listener(&mut self) {
+        if !self.game.is_remote() || self.remote_listener_attached {
+            return;
+        }
+        if self.game.local_player().is_none() {
+            return;
+        }
+        let queue = AudioQueue {
+            events: self.audio_queue.clone(),
+            effects: self.effect_queue.clone(),
+            feedback: self.feedback.clone(),
+            local_player_id: self.game.local_player_id(),
+        };
+        self.game
+            .client_world_mut()
+            .set_listener(Some(Box::new(queue)));
+        self.remote_listener_attached = true;
+    }
+
+    /// Applies remote server notifications to the chat log and spots a lost
+    /// connection during play.
+    fn drain_net_events(&mut self) {
+        let events = self.game.take_events();
+        for event in events {
+            match event {
+                NetEvent::Chat {
+                    player_id,
+                    chat_type,
+                    text,
+                } => {
+                    let name = self
+                        .game
+                        .client_world()
+                        .player_persistent(player_id as usize)
+                        .map(|persistent| persistent.name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| format!("PLAYER {player_id}"));
+                    let now = self.ui_elapsed;
+                    if chat_type == 0 {
+                        self.chat.push_global(name, text, now);
+                    } else {
+                        self.chat.push_team(name, text, now);
+                    }
+                }
+                NetEvent::Kill { victim, killer, .. } => {
+                    let name = |id: u8| {
+                        self.game
+                            .client_world()
+                            .player_persistent(id as usize)
+                            .map(|persistent| persistent.name.trim().to_owned())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| format!("PLAYER {id}"))
+                    };
+                    let message = if killer == victim {
+                        format!("{} died", name(victim))
+                    } else {
+                        format!("{} killed {}", name(killer), name(victim))
+                    };
+                    let now = self.ui_elapsed;
+                    self.chat.push_system(message, now);
+                }
+                NetEvent::PlayerLeft { player_id } => {
+                    let now = self.ui_elapsed;
+                    self.chat
+                        .push_system(format!("PLAYER {player_id} left"), now);
+                }
+                NetEvent::MapLoaded | NetEvent::Disconnected { .. } => {}
+            }
+        }
+        if self.screen == AppScreen::Playing && self.game.phase() == SessionPhase::Failed {
+            // Surface the connection error on the loading screen instead of
+            // pretending the match is still live.
+            self.screen = AppScreen::Loading;
+            self.ui_mode = UiMode::Game;
+            self.release_cursor();
+        }
     }
 
     /// Maps a window-space pointer position to the HUD bitmap, which the
@@ -987,6 +1466,19 @@ impl Graphics {
                     self.insert_text(event);
                 }
             }
+            UiMode::Connect => match key {
+                Some(ConsoleKey::Backspace) => {
+                    self.connect_input.pop();
+                    self.connect_error = None;
+                }
+                Some(ConsoleKey::Enter) => {
+                    let text = self.connect_input.clone();
+                    if let Err(err) = self.connect_to(&text) {
+                        self.connect_error = Some(err);
+                    }
+                }
+                _ => {}
+            },
             UiMode::Preferences => match key {
                 Some(ConsoleKey::Up) => {
                     self.preferences.previous_item();
@@ -1046,13 +1538,27 @@ impl Graphics {
                 UiMode::Console => {
                     self.console.handle_key(ConsoleKey::Char(ch));
                 }
+                UiMode::Connect => {
+                    if self.connect_input.len() < 128 {
+                        self.connect_input.push(ch);
+                        self.connect_error = None;
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    /// Appends a locally submitted chat line; no server round trip is needed.
+    /// Appends a locally submitted chat line (offline) or sends it to the
+    /// server (remote; the echo arrives through [`NetEvent::Chat`]).
     fn push_local_chat(&mut self, kind: ChatKind, text: String) {
+        if self.game.is_remote() {
+            let global = !matches!(kind, ChatKind::Team);
+            if let Err(err) = self.game.send_chat(&text, global) {
+                eprintln!("chat error: {err}");
+            }
+            return;
+        }
         let now = self.ui_elapsed;
         match kind {
             ChatKind::Team => self.chat.push_team("You", text, now),
@@ -1110,6 +1616,8 @@ impl Graphics {
             }
         }
 
+        self.sync_remote_listener();
+        self.drain_net_events();
         self.sync_camera();
         self.drain_audio();
         self.advance_muzzle_flash(dt);
@@ -1342,6 +1850,26 @@ impl Graphics {
         let effects: Vec<EffectSpawn> = self.effect_queue.lock().unwrap().drain(..).collect();
         for effect in effects {
             match effect {
+                EffectSpawn::BlockAction { position, action } => {
+                    if let Err(err) = self.game.send_block_action(position, action) {
+                        eprintln!("block action error: {err}");
+                    }
+                }
+                EffectSpawn::BlockLine { start, end } => {
+                    if let Err(err) = self.game.send_block_line(start, end) {
+                        eprintln!("block line error: {err}");
+                    }
+                }
+                EffectSpawn::GrenadeThrown(grenade) => {
+                    if let Err(err) = self.game.send_grenade(&grenade) {
+                        eprintln!("grenade error: {err}");
+                    }
+                }
+                EffectSpawn::HitPlayer { target, hit_type } => {
+                    if let Err(err) = self.game.send_hit(target, hit_type) {
+                        eprintln!("hit error: {err}");
+                    }
+                }
                 EffectSpawn::WeaponFire { player } => {
                     let Some((eye, front, right)) = self
                         .game
@@ -1604,15 +2132,10 @@ impl Graphics {
     }
 
     fn turn_local_player(&mut self, longitude: f32, latitude: f32) {
-        // The camera reads the authoritative player, so turn it on the server.
-        let index = self.game.local_player_id() as usize;
-        let _ = self
-            .game
-            .server_mut()
-            .world_mut()
-            .with_player_mut(index, |player, _world| {
-                player.turn(longitude, latitude);
-            });
+        // The local match turns the authoritative player; the remote session
+        // predicts the turn locally and sends the orientation on its next
+        // position tick.
+        self.game.turn(longitude, latitude);
         self.viewmodel_sway =
             (self.viewmodel_sway + (longitude.abs() + latitude.abs()) * 10.0).clamp(0.0, 1.0);
     }
@@ -1730,12 +2253,14 @@ struct App {
     mouse_secondary: bool,
     camera: Camera,
     bots: usize,
+    /// Address from `--connect`, consumed when the graphics are created.
+    connect: Option<String>,
     /// Last pointer position in window (physical) coordinates.
     pointer: (f64, f64),
 }
 
 impl App {
-    fn new(camera: Camera, bots: usize) -> Self {
+    fn new(camera: Camera, bots: usize, connect: Option<String>) -> Self {
         Self {
             graphics: None,
             keys: HashSet::new(),
@@ -1743,6 +2268,7 @@ impl App {
             mouse_secondary: false,
             camera,
             bots,
+            connect,
             pointer: (-1.0, -1.0),
         }
     }
@@ -1762,38 +2288,38 @@ impl App {
 
         // No assets are bundled: the match is generated by code.
         eprintln!("using the procedural map (no assets bundled)");
-        let mut game =
-            osp_server::LocalMatch::new_with_bots(self.bots).map_err(|e| e.to_string())?;
-
-        // Route authoritative world events (footsteps, shots, hits) to audio
-        // and to the local effect spawner.
         let audio_queue = Arc::new(Mutex::new(Vec::new()));
         let effect_queue = Arc::new(Mutex::new(Vec::new()));
         let feedback = Arc::new(Mutex::new(FeedbackSignals::default()));
-        let local_player_id = game.local_player_id();
-        game.server_mut()
-            .world_mut()
-            .set_listener(Some(Box::new(AudioQueue {
-                events: audio_queue.clone(),
-                effects: effect_queue.clone(),
-                feedback: feedback.clone(),
-                local_player_id,
-            })));
+        let game = GameSession::local(build_local_match(
+            self.bots,
+            &audio_queue,
+            &effect_queue,
+            &feedback,
+        )?);
 
         let renderer = Renderer::new(
             &gpu,
             game.client_world().map().expect("local match has a map"),
         )?;
 
-        let graphics = Graphics::new(
+        let mut graphics = Graphics::new(
             gpu,
             window,
             game,
+            self.bots,
             audio_queue,
             effect_queue,
             feedback,
             renderer,
+            self.connect.take(),
         )?;
+        if let Some(target) = graphics.pending_connect.take() {
+            eprintln!("connecting to {target}");
+            if let Err(err) = graphics.connect_to(&target) {
+                eprintln!("openspades: {err}");
+            }
+        }
         self.camera = graphics.camera;
         self.graphics = Some(graphics);
         eprintln!(
@@ -1804,13 +2330,21 @@ impl App {
         Ok(())
     }
 
-    /// Applies a menu choice. `Play` enters the match, `Preferences` opens the
-    /// settings panel and `Quit` closes the window.
+    /// Applies a menu choice. `Play` enters the offline match, `Connect` opens
+    /// the server editor, `Preferences` opens the settings panel and `Quit`
+    /// closes the window.
     fn activate_menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
-            MenuAction::Play | MenuAction::JoinServer => {
+            MenuAction::Play => {
+                if let Some(graphics) = self.graphics.as_mut()
+                    && let Err(err) = graphics.start_local_game()
+                {
+                    eprintln!("could not start the offline match: {err}");
+                }
+            }
+            MenuAction::Connect | MenuAction::JoinServer => {
                 if let Some(graphics) = self.graphics.as_mut() {
-                    graphics.start_game();
+                    graphics.open_connect_editor();
                 }
             }
             MenuAction::Preferences => {
@@ -1892,7 +2426,9 @@ impl ApplicationHandler for App {
                 }
 
                 if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
-                    if screen == AppScreen::Playing {
+                    // Remote play and the connection screen disconnect and
+                    // return to the menu instead of quitting the process.
+                    if screen != AppScreen::Menu {
                         if let Some(graphics) = self.graphics.as_mut() {
                             graphics.show_menu();
                         }
@@ -1903,7 +2439,9 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if matches!(event.logical_key, Key::Named(NamedKey::F1)) {
+                if screen != AppScreen::Loading
+                    && matches!(event.logical_key, Key::Named(NamedKey::F1))
+                {
                     if let Some(graphics) = self.graphics.as_mut() {
                         graphics.set_ui_mode(UiMode::Preferences);
                     }
@@ -1997,6 +2535,7 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                let ui_active = ui_active || screen != AppScreen::Playing;
                 match button {
                     MouseButton::Left => {
                         self.mouse_primary = pressed;
@@ -2014,17 +2553,18 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
-                let (screen, ui_active) = self
+                let (start_screen, ui_active) = self
                     .graphics
                     .as_ref()
                     .map_or((AppScreen::Playing, false), |graphics| {
                         (graphics.screen, graphics.ui_mode.is_active())
                     });
                 let suppressed = HashSet::new();
-                let ui_active = ui_active || screen == AppScreen::Menu;
+                let ui_active = ui_active || start_screen != AppScreen::Playing;
                 let keys = if ui_active { &suppressed } else { &self.keys };
-                let scoreboard_visible =
-                    screen == AppScreen::Playing && !ui_active && self.keys.contains(&KeyCode::Tab);
+                let scoreboard_visible = start_screen == AppScreen::Playing
+                    && !ui_active
+                    && self.keys.contains(&KeyCode::Tab);
                 let primary = self.mouse_primary && !ui_active;
                 let secondary = self.mouse_secondary && !ui_active;
                 if let Some(graphics) = self.graphics.as_mut() {
@@ -2034,10 +2574,20 @@ impl ApplicationHandler for App {
                         .min(0.1);
                     graphics.last_frame = now;
                     graphics.scoreboard_visible = scoreboard_visible;
-                    if screen == AppScreen::Playing {
-                        graphics.update_world(keys, primary, secondary, dt);
+                    match start_screen {
+                        AppScreen::Playing => {
+                            graphics.update_world(keys, primary, secondary, dt);
+                        }
+                        AppScreen::Loading => graphics.update_loading(dt),
+                        AppScreen::Menu => {}
                     }
                     graphics.refresh_hud(dt);
+                    if let Err(err) = graphics.sync_render_map() {
+                        eprintln!("openspades: could not mesh the new map: {err}");
+                    }
+                    // `update_world`/`update_connection` may have switched
+                    // screens (remote match started, connection lost).
+                    let screen = graphics.screen;
                     let players = graphics.collect_player_models();
                     let viewmodel = if screen == AppScreen::Playing {
                         graphics.local_viewmodel()
@@ -2162,7 +2712,7 @@ fn main() -> ExitCode {
         }
     };
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(options.camera, options.bots);
+    let mut app = App::new(options.camera, options.bots, options.connect);
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("openspades: event loop failed: {err}");
         return ExitCode::FAILURE;

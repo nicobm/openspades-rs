@@ -8,8 +8,8 @@
 use std::time::{Duration, Instant};
 
 use osp_client::physics::BlockActionType;
-use osp_client::{GameMap, GameModeType, WeaponType};
-use osp_core::math::IntVector3;
+use osp_client::{GameMap, GameModeType, PlayerInput, ToolType, WeaponInput, WeaponType};
+use osp_core::math::{IntVector3, Vector3};
 use osp_core::server_address::{ProtocolVersion, ServerAddress};
 use osp_net::{NetClient, NetClientStatus, NetEvent};
 use osp_server::NetworkServer;
@@ -251,6 +251,109 @@ fn client_position_and_chat_reach_the_server_and_echo() {
 
 fn client_send_chat(client: &mut NetClient, text: &str) {
     client.send_chat(text, true).unwrap();
+}
+
+/// The exact client calls the app's remote session makes every frame: input,
+/// weapon input, tool, position and orientation must all reach the server.
+#[test]
+fn app_session_call_sequence_reaches_the_server() {
+    let mut server = server();
+    let mut clients = vec![client_for(&server)];
+
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0].status() == NetClientStatus::Connected
+    ));
+    let local_id = clients[0].local_player_id().unwrap();
+    join(&mut clients[0], 0, "appsession");
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0]
+            .world()
+            .and_then(|world| world.get_local_player())
+            .is_some()
+    ));
+
+    // Tool selection is predicted locally, then sent with `send_tool`.
+    clients[0]
+        .world_mut()
+        .unwrap()
+        .with_local_player_mut(|player, world| player.set_tool(world, ToolType::Block))
+        .unwrap()
+        .unwrap();
+    clients[0].send_tool().unwrap();
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |server, _| {
+            server
+                .local_server()
+                .world()
+                .get_player(local_id as usize)
+                .map(|player| player.tool() == ToolType::Block)
+                .unwrap_or(false)
+        }),
+        "the server did not receive the tool change"
+    );
+
+    // Position and orientation travel together on the app's 20 Hz timer.
+    let mut target = clients[0]
+        .world()
+        .unwrap()
+        .get_local_player()
+        .unwrap()
+        .position();
+    target.x = 240.0;
+    target.y = 240.0;
+    clients[0]
+        .world_mut()
+        .unwrap()
+        .with_local_player_mut(|player, _| player.set_position(target));
+    clients[0].send_position().unwrap();
+    clients[0]
+        .send_orientation(Vector3::make(1.0, 0.0, 0.0))
+        .unwrap();
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |server, _| {
+            server
+                .local_server()
+                .world()
+                .get_player(local_id as usize)
+                .map(|player| {
+                    (player.position().x - 240.0).abs() < 0.01
+                        && (player.position().y - 240.0).abs() < 0.01
+                        && player.front().x > 0.9
+                })
+                .unwrap_or(false)
+        }),
+        "the server did not receive the app's position/orientation sequence"
+    );
+
+    // Movement bits and the fire button are deduplicated by NetClient but
+    // still delivered on change.
+    let input = PlayerInput {
+        move_forward: true,
+        ..PlayerInput::default()
+    };
+    let weapon_input = WeaponInput {
+        primary: true,
+        secondary: false,
+    };
+    clients[0].send_player_input(input).unwrap();
+    clients[0].send_weapon_input(weapon_input).unwrap();
+    assert!(
+        pump_until(&mut server, &mut clients, TIMEOUT, |server, _| {
+            server
+                .local_server()
+                .world()
+                .get_player(local_id as usize)
+                .map(|player| player.input().move_forward && player.weapon_input().primary)
+                .unwrap_or(false)
+        }),
+        "the server did not receive the app's input/weapon sequence"
+    );
 }
 
 #[test]

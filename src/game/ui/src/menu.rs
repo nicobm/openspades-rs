@@ -14,6 +14,7 @@ use crate::view::{Color, Rect};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuAction {
     Play,
+    Connect,
     JoinServer,
     Preferences,
     Quit,
@@ -23,6 +24,7 @@ impl MenuAction {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Play => "Play",
+            Self::Connect => "Connect",
             Self::JoinServer => "Join server",
             Self::Preferences => "Preferences",
             Self::Quit => "Quit",
@@ -86,10 +88,12 @@ impl Default for Menu {
 }
 
 impl Menu {
-    /// The startup menu shown before the local match: Play, Preferences, Quit.
+    /// The startup menu shown before a match: offline Play, Connect to a
+    /// server, Preferences, Quit.
     pub fn startup() -> Self {
         Self::new(vec![
             MenuItem::new(MenuAction::Play),
+            MenuItem::new(MenuAction::Connect),
             MenuItem::new(MenuAction::Preferences),
             MenuItem::new(MenuAction::Quit),
         ])
@@ -336,7 +340,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_menu_lists_play_preferences_quit() {
+    fn startup_menu_lists_play_connect_preferences_quit() {
         let menu = Menu::startup();
         assert_eq!(menu.title, "OpenSpades RS");
         let labels: Vec<&str> = menu
@@ -344,7 +348,7 @@ mod tests {
             .iter()
             .map(|item| item.label.as_str())
             .collect();
-        assert_eq!(labels, ["Play", "Preferences", "Quit"]);
+        assert_eq!(labels, ["Play", "Connect", "Preferences", "Quit"]);
         assert_eq!(menu.selected_action(), Some(MenuAction::Play));
     }
 

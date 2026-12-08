@@ -15,6 +15,7 @@ osp-audio = { path = "../audio" }
 osp-client = { path = "../client" }
 osp-codec = { path = "../codec" }
 osp-core = { path = "../core" }
+osp-net = { path = "../net" }
 osp-render = { path = "../render" }
 osp-server = { path = "../../server" }
 osp-ui = { path = "../ui" }
