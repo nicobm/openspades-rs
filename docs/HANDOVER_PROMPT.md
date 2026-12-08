@@ -69,7 +69,7 @@ rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
 
 As of the last handover update:
 
-- **397 tests passing** with `cargo test --workspace -j1`, no warnings.
+- **399 tests passing** with `cargo test --workspace -j1`, no warnings.
 - Single-player local match with bots, CTF/TC rules, captures, rounds,
   respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
   block cursor, effects, sky, water and 3D audio.
@@ -102,6 +102,14 @@ As of the last handover update:
    localization strings generated in code (no asset files).
 5. **Packaging/CI**: test `build.py` Flatpak end to end, add CI for
    `cargo test --workspace -j1` and headless render.
+
+## Known gaps
+
+- The world is Z-up in the map, renderer and physics. The water plane is still
+  drawn at the original z=63 (which reads as a ceiling in a Z-up world); unify
+  the water level with the terrain convention before adding water gameplay.
+- Connecting to a stock piqueserver map assumes the original z-down position
+  convention; converting remote positions at the network boundary is pending.
 
 ## Deferred — do NOT implement yet
 
