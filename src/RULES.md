@@ -30,3 +30,7 @@ unit; add a rule whenever the user corrects behavior.
 - With Z up and forward `f`, the right axis is `f × up`. `Player::right`,
   `Camera::right` and the audio listener's right must all use that basis;
   otherwise A/D strafing, mouse X and stereo panning come out inverted.
+- The port's world is Z-up: terrain height and the renderer's `up` increase
+  with z. Gravity is `-Z`, a jump is `+Z`, and spawns sit above the terrain
+  top. When porting a z-down formula from OpenSpades, flip its vertical signs
+  and update its tests instead of mixing conventions.

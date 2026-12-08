@@ -994,7 +994,7 @@ mod tests {
             0,
             WeaponType::Rifle,
             0,
-            Vector3::make(10.5, 10.5, -3.0),
+            Vector3::make(10.5, 10.5, 3.0),
             IntVector3::default(),
         )
         .unwrap();
@@ -1004,7 +1004,7 @@ mod tests {
         assert!((world.get_time() - 0.1).abs() < 1.0e-6);
         // The player slots are taken out while updating; they must be put back.
         let player = world.get_player(0).unwrap();
-        assert!(player.position().z > -3.0);
+        assert!(player.position().z < 3.0);
     }
 
     #[test]

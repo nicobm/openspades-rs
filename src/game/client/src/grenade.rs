@@ -65,7 +65,7 @@ impl Grenade {
     fn move_grenade(&mut self, world: &mut World, fsynctics: f32) -> CoreResult<i32> {
         let f = fsynctics * 32.0;
         let old_pos = self.position;
-        self.velocity.z += fsynctics;
+        self.velocity.z -= fsynctics;
         self.position = self.position + self.velocity * f;
 
         // Make it roll.
@@ -150,19 +150,25 @@ mod tests {
     fn grenade_falls_and_bounces_on_the_ground() {
         let mut world = world_with_map();
         // The default map is solid at z = 0; start above it and fall down.
-        let mut grenade = Grenade::new(Vector3::make(10.5, 10.5, -3.0), Vector3::zero(), 100.0);
+        let mut grenade = Grenade::new(Vector3::make(10.5, 10.5, 3.0), Vector3::zero(), 100.0);
         for _ in 0..100 {
             grenade.update(&mut world, 1.0 / 60.0).unwrap();
         }
         // It must have stopped at the surface instead of entering the block.
-        assert!(grenade.position().z < 1.0);
-        assert!(grenade.position().z > -1.0);
+        assert!(grenade.position().z > 0.0);
+        assert!(grenade.position().z < 2.0);
     }
 
     #[test]
     fn dropping_into_water_is_detected() {
         let mut world = world_with_map();
-        let mut grenade = Grenade::new(Vector3::make(10.0, 10.0, 62.9), Vector3::zero(), 100.0);
+        // Water still follows the original z-down level (63); launch the
+        // grenade through it until the world/water convention is unified.
+        let mut grenade = Grenade::new(
+            Vector3::make(10.0, 10.0, 62.9),
+            Vector3::make(0.0, 0.0, 0.3),
+            100.0,
+        );
         grenade.update(&mut world, 0.1).unwrap();
         assert!(grenade.position().z >= 63.0);
     }

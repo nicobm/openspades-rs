@@ -522,3 +522,122 @@ fn two_clients_see_each_other() {
     assert!(!sender.input().move_forward);
     assert!(!sender.weapon_input().primary);
 }
+
+#[test]
+fn forward_input_moves_horizontally_without_lifting() {
+    // A flat, solid floor isolates movement from terrain climbing/gravity.
+    let mut map = GameMap::new();
+    for x in 0..512 {
+        for y in 0..512 {
+            map.set(x, y, 32, true, 0x0064_00ff, true);
+        }
+    }
+    let mut server =
+        NetworkServer::bind_with_map(("127.0.0.1", 0), map, GameModeType::Ctf, 0).unwrap();
+    let mut clients = vec![client_for(&server)];
+
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |_, clients| clients[0].status() == NetClientStatus::Connected
+    ));
+    let local_id = clients[0].local_player_id().unwrap();
+    join(&mut clients[0], 0, "forward");
+    assert!(pump_until(
+        &mut server,
+        &mut clients,
+        TIMEOUT,
+        |server, clients| clients[0]
+            .world()
+            .and_then(|world| world.get_local_player())
+            .is_some()
+            && server
+                .local_server()
+                .world()
+                .get_player(local_id as usize)
+                .is_some()
+    ));
+
+    // Let the spawn fall settle on the floor before measuring.
+    pump_for(&mut server, &mut clients, Duration::from_millis(1200));
+
+    let start = server
+        .local_server()
+        .world()
+        .get_player(local_id as usize)
+        .unwrap()
+        .position();
+
+    let deadline = Instant::now() + Duration::from_millis(700);
+    while Instant::now() < deadline {
+        clients[0]
+            .send_player_input(PlayerInput {
+                move_forward: true,
+                ..PlayerInput::default()
+            })
+            .unwrap();
+        clients[0]
+            .send_orientation(Vector3::make(1.0, 0.0, 0.0))
+            .unwrap();
+        server.step().unwrap();
+        let _ = clients[0].do_events(0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let end = server
+        .local_server()
+        .world()
+        .get_player(local_id as usize)
+        .unwrap()
+        .position();
+    assert!(
+        (end.z - start.z).abs() < 1.0,
+        "forward input lifted the player: {start:?} -> {end:?}"
+    );
+    assert!(
+        (end.x - start.x).abs() + (end.y - start.y).abs() > 0.1,
+        "forward input did not move the player: {start:?} -> {end:?}"
+    );
+    eprintln!("forward: {start:?} -> {end:?}");
+}
+
+#[test]
+fn idle_player_stays_on_the_floor() {
+    let mut map = GameMap::new();
+    for x in 0..512 {
+        for y in 0..512 {
+            map.set(x, y, 32, true, 0x0064_00ff, true);
+        }
+    }
+    let mut server =
+        NetworkServer::bind_with_map(("127.0.0.1", 0), map, GameModeType::Ctf, 0).unwrap();
+    let mut clients = vec![client_for(&server)];
+    assert!(pump_until(&mut server, &mut clients, TIMEOUT, |_, c| {
+        c[0].status() == NetClientStatus::Connected
+    }));
+    let id = clients[0].local_player_id().unwrap();
+    join(&mut clients[0], 0, "idle");
+    assert!(pump_until(&mut server, &mut clients, TIMEOUT, |s, c| {
+        c[0].world()
+            .and_then(|w| w.get_local_player())
+            .is_some()
+            && s.local_server().world().get_player(id as usize).is_some()
+    }));
+    pump_for(&mut server, &mut clients, Duration::from_millis(1200));
+    let start = server
+        .local_server()
+        .world()
+        .get_player(id as usize)
+        .unwrap()
+        .position();
+    pump_for(&mut server, &mut clients, Duration::from_millis(700));
+    let end = server
+        .local_server()
+        .world()
+        .get_player(id as usize)
+        .unwrap()
+        .position();
+    eprintln!("idle: {start:?} -> {end:?}");
+    assert!((end.z - start.z).abs() < 1.0, "idle player moved in z: {start:?} -> {end:?}");
+}

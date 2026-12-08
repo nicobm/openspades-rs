@@ -595,13 +595,13 @@ fn terrain_positions(world: &World) -> Vec<Vector3> {
 }
 
 /// Player origin height: the top of the player box is `2.25` units above its
-/// feet, and the feet rest on the highest solid block. A tiny extra lift keeps
-/// the first horizontal collision test off the ground block's exact boundary.
+/// feet, and the feet rest on the highest solid block. Spawn above the terrain
+/// top so the fall resolves downward, matching the renderer's Z-up world.
 fn standing_position(world: &World, x: i32, y: i32) -> Vector3 {
     Vector3::make(
         x as f32 + 0.5,
         y as f32 + 0.5,
-        ground_height(world, x, y) as f32 - 2.26,
+        ground_height(world, x, y) as f32 + 2.4,
     )
 }
 

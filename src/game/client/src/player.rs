@@ -236,7 +236,7 @@ impl Player {
         self.origin().z > 62.0
     }
     pub fn is_on_ground_or_wade(&self) -> bool {
-        self.velocity.z >= 0.0 && self.velocity.z < 0.017 && !self.airborne
+        self.velocity.z.abs() < 0.017 && !self.airborne
     }
 
     pub fn is_local_player(&self, world: &World) -> bool {
@@ -1097,7 +1097,7 @@ impl Player {
                 || map.clip_box_f(self.position.x + 0.45, self.position.y - 0.45, nz + m)
                 || map.clip_box_f(self.position.x + 0.45, self.position.y + 0.45, nz + m)
             {
-                if self.velocity.z >= 0.0 {
+                if self.velocity.z <= 0.0 {
                     self.wade = self.position.z > 61.0;
                     self.airborne = false;
                 }
@@ -1113,7 +1113,7 @@ impl Player {
 
     fn move_player(&mut self, world: &mut World, fsynctics: f32) -> CoreResult<()> {
         if self.input.jump && !self.last_jump && self.is_on_ground_or_wade() {
-            self.velocity.z = -0.36;
+            self.velocity.z = 0.36;
             self.last_jump = true;
             if world.has_listener() && world.get_time() > self.last_jump_time + 0.1 {
                 world.emit_player_jumped(self.player_id);
@@ -1166,7 +1166,7 @@ impl Player {
 
         // Linear approximation, as done in pysnip.
         f = fsynctics + 1.0;
-        self.velocity.z += fsynctics;
+        self.velocity.z -= fsynctics;
         self.velocity.z /= f; // air friction
 
         if self.wade {
@@ -1768,14 +1768,15 @@ mod tests {
     #[test]
     fn player_falls_to_the_ground_and_can_walk() {
         let mut world = world_with_map();
-        let mut player = make_player(&world, Vector3::make(10.5, 10.5, -3.0));
+        let mut player = make_player(&world, Vector3::make(10.5, 10.5, 3.0));
 
-        for _ in 0..10 {
+        for _ in 0..120 {
             player.update(&mut world, 1.0 / 60.0).unwrap();
         }
         let rest = player.position();
-        assert!(rest.z < 0.5);
-        assert!(rest.z > -3.0);
+        // The block at z = 0 occupies 0..1, so the feet rest at z = 1.
+        assert!(rest.z < 2.0);
+        assert!(rest.z > 1.0);
 
         player
             .set_input(
@@ -1790,7 +1791,7 @@ mod tests {
             player.update(&mut world, 1.0 / 60.0).unwrap();
         }
         assert!(player.position().x > 10.8);
-        assert!(player.position().z < 0.5);
+        assert!(player.position().z < 2.0);
     }
 
     #[test]
@@ -1804,13 +1805,13 @@ mod tests {
             }
         }
         // A wall rising from the platform.
-        for z in 7..=12 {
+        for z in 12..=17 {
             map.set(13, 10, z, true, 0x64_00ff00, true);
         }
         let mut world = World::new(GameProperties::default());
         world.set_map(Some(map));
 
-        let mut player = make_player(&world, Vector3::make(10.5, 10.5, 9.0));
+        let mut player = make_player(&world, Vector3::make(10.5, 10.5, 13.5));
         player
             .set_input(
                 &mut world,
@@ -1994,7 +1995,7 @@ mod tests {
     #[test]
     fn jump_and_wade_flags() {
         let mut world = world_with_map();
-        let mut player = make_player(&world, Vector3::make(10.5, 10.5, -3.0));
+        let mut player = make_player(&world, Vector3::make(10.5, 10.5, 3.0));
         // Land first.
         for _ in 0..120 {
             player.update(&mut world, 1.0 / 60.0).unwrap();
@@ -2011,7 +2012,7 @@ mod tests {
             )
             .unwrap();
         player.update(&mut world, 1.0 / 60.0).unwrap();
-        assert!(player.velocity().z < 0.0);
+        assert!(player.velocity().z > 0.0);
 
         // Wading is reported when the origin reaches the water level.
         let mut wader = make_player(&world, Vector3::make(10.5, 10.5, 61.0));
