@@ -151,3 +151,14 @@ The original's 68 AngelScript files (~13.7k lines) are rewritten in Rust; none a
   `unzip`, `kiss_fft130`) are **not** ported: Rust crates replace them.
 - `build.py` and `agent_tools/*.py` are Python by design: build/developer
   tooling, not part of the game. The game ships as a single Rust binary.
+
+## Deferred (do not start yet)
+
+Advanced renderer effects are deferred until the local match and basic UI are
+finished; see [`docs/HANDOVER_PROMPT.md`](../docs/HANDOVER_PROMPT.md):
+
+- shadow maps, SSAO,
+- bloom, FXAA, temporal AA,
+- depth of field/camera blur,
+- lens flare/dust, color correction, nonlinearize,
+- radiosity, advanced water/refraction.

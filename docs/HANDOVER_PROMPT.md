@@ -1,0 +1,120 @@
+# OpenSpades RS — handover prompt for the next session
+
+This document tells a fresh agent/session where the port stands and what to do
+next. Read it before changing code. All paths are relative to the repository
+root.
+
+## Project constraints (do not violate)
+
+- Pure Rust game. No C/C++, no assembly, no `*-sys` crate that compiles C/C++.
+  System GPU/audio drivers are used at run time only.
+- No bundled assets. The world, models, UI font and sounds are generated in
+  code. Do not copy maps, textures, sounds or AngelScript files from the
+  original repository.
+- Wayland only. Vulkan is preferred; wgpu's OpenGL backend is the fallback.
+- GPL-3.0-or-later. Keep `LICENSE.md` and `NOTICE.md`.
+- `build.py` is only the end-user Flatpak. `agent_tools/` is native
+  development/testing tooling (Python). No other scripting languages.
+- Low-RAM VM: build/test with `--jobs 1` and no debuginfo.
+
+## Build and play
+
+```bash
+# native developer build + windowed local match
+./agent_tools/playtest.py
+
+# native build/test
+./agent_tools/build_native.py --jobs 1
+./agent_tools/test.py
+
+# headless PNG render
+./src/target/release/openspades --headless --width 640 --height 360 \
+  --region 192 --output /tmp/openspades.png
+
+# end-user Flatpak
+python3 build.py
+flatpak run io.github.nicobm.OpenSpadesRs
+```
+
+The game starts at a menu (`Play`, `Preferences`, `Quit`). `Play` starts a
+local CTF match against bots. `Esc` returns to the menu.
+
+## Where things are
+
+- `src/` — Rust workspace (`Cargo.toml`); crates under `src/crates/`.
+- `src/server/` — authoritative local server + bots (`src/server/bots/`).
+- `src/crates/core` — math, strings, CP437, bitmap, voxel, streams, deflate,
+  settings, logging, i18n, CPUID, threads, dispatch, semaphore.
+- `src/crates/client` — map, loader, world, player, weapons, grenades,
+  CTF/TC modes, scene, local entities (corpses, tracers, casings, particles,
+  smoke, falling blocks).
+- `src/crates/codec` — PNG/JPEG/TGA/WAV; optional Opus feature.
+- `src/crates/net` — AoS 0.75/0.76 packet codec, server decoder, WorldSync,
+  NetClient orchestration.
+- `src/crates/enet` — pure-Rust ENet: wire codec, range coder, client state
+  machine.
+- `src/crates/audio` — procedural synth, mixer, spatialization, cpal output.
+- `src/crates/render` — wgpu 31: terrain chunks, models/viewmodel, effects,
+  sky, water, HUD overlay, headless render.
+- `src/crates/ui` — code-defined bitmap font, views, HUD, menu, console, chat,
+  preferences, server list.
+- `src/crates/app` — Wayland window, menu/playing flow, LocalMatch, HUD.
+
+Port plan and status: `src/MAP.md`. Decisions: `src/DECISIONS.md`. Behavior
+rules: `src/RULES.md`. Reference checkout: `src/REFERENCE.md`.
+
+## Current state
+
+As of the last handover update:
+
+- **353 tests passing** with `cargo test --workspace -j1`, no warnings.
+- Single-player local match with bots, CTF/TC rules, captures, rounds,
+  respawns, HUD, menu, chat/console/preferences, procedural player/viewmodel,
+  block cursor, effects, sky, water and 3D audio.
+- Networking code (AoS + ENet + NetClient) is implemented but the app uses the
+  in-process local server; no real server testing is planned.
+- Damage/death/limbo and the scoreboard are the next integration step
+  (a subagent may have completed it; check `git log` and `src/crates/ui`).
+
+## What to do next, in order
+
+1. **Finish damage/death/limbo/scoreboard integration** if not already in
+   `main`: hurt ring, hit marker, death screen with respawn countdown, `Tab`
+   scoreboard. Keep it inside `osp-ui` + `osp-app`.
+2. **Local match polish**:
+   - per-weapon procedural models and muzzle flash,
+   - map objects/intel/checkpoint visuals,
+   - team/class selection and capture notifications,
+   - death/respawn flow feedback,
+   - fix bugs found by playing with `playtest.py`.
+3. **Audio coverage**: more synthesized events (reload stages, footsteps
+   variants, water, ambient), low-pass/occlusion if cheap.
+4. **UI/settings**: persist preferences to the config file, key bindings,
+   localization strings generated in code (no asset files).
+5. **Packaging/CI**: test `build.py` Flatpak end to end, add CI for
+   `cargo test --workspace -j1` and headless render.
+
+## Deferred — do NOT implement yet
+
+These advanced renderer features are intentionally postponed until the local
+match and basic UI are finished:
+
+- shadow maps (basic/sparse), ambient occlusion (SSAO),
+- bloom, FXAA, temporal AA,
+- depth of field, camera blur,
+- lens flare, lens dust, color correction, nonlinearize,
+- radiosity/soft-lit sprites,
+- advanced water/refraction.
+
+Do not start these in the next session unless the user explicitly asks. When
+they are requested, port them one pass at a time and keep the existing
+terrain/model/effect/sky/water/HUD order working.
+
+## Verification checklist for every change
+
+- `cargo fmt` on touched files only (do not reflow unrelated crates).
+- `cargo check -p openspades` with no warnings.
+- `cargo test --workspace -j1` (or the affected crates) and keep the count
+  from dropping.
+- Render changes: also run the headless render and inspect the PNG.
+- Do not add assets or non-Rust source.

@@ -250,6 +250,7 @@ region to keep memory and CPU low.
 ├── openspades.svg               # application icon
 ├── io.github.nicobm.OpenSpadesRs.appdata.xml
 ├── agent_tools/                 # native dev scripts (Python, tooling)
+├── docs/HANDOVER_PROMPT.md      # next-session handover and deferred work
 ├── NOTICE.md                       # attribution and license summary
 └── src/
     ├── Cargo.toml               # workspace
