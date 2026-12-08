@@ -6,6 +6,7 @@
 
 pub mod camera;
 pub mod device;
+pub mod effects;
 pub mod headless;
 pub mod models;
 pub mod overlay;
@@ -14,6 +15,9 @@ pub mod terrain;
 
 pub use camera::Camera;
 pub use device::Gpu;
+pub use effects::{
+    EffectInstance, EffectMesh, EffectRenderer, EffectVertex, block_axes, build_effect_mesh,
+};
 pub use headless::{HeadlessImage, render as render_headless};
 pub use models::{
     ModelMesh, ModelVertex, PlayerModel, PlayerModelRenderer, WeaponKind, build_player_mesh,

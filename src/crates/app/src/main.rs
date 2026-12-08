@@ -24,12 +24,15 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use osp_audio::device::AudioEngine;
 use osp_audio::synth::Sfx;
 use osp_client::{
-    BuildFailureReason, GameMap, PlayerInput, ToolType, WeaponInput, WeaponType, WorldListener,
+    BlockHitAction, BuildFailureReason, FallingBlock, GameMap, GunCasing, LocalEntity,
+    LocalEntityList, ParticleSpriteEntity, PlayerInput, SmokeSpriteEntity, SmokeType, ToolType,
+    Tracer, WeaponInput, WeaponType, WorldListener,
 };
 use osp_core::bitmap::Bitmap;
-use osp_core::math::{IntVector3, Vector3};
+use osp_core::math::{IntVector3, Vector3, Vector4, sample_random_float};
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
+use osp_render::effects::{EffectInstance, block_axes};
 use osp_render::models::{PlayerModel, WeaponKind};
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{BitmapFont, Hud};
@@ -41,6 +44,14 @@ const FIXED_DT: f32 = 1.0 / 60.0;
 const MIN_HUD_WIDTH: u32 = 640;
 const MIN_HUD_HEIGHT: u32 = 360;
 const HUD_MARGIN: i32 = 10;
+
+/// Bullet speed used to turn the tracer trajectory into a visible streak
+/// length (the client tracer multiplies it by its 1/100 s shutter time).
+const BULLET_VELOCITY: f32 = 500.0;
+/// Visual size of a spent casing sprite.
+const CASING_SIZE: f32 = 0.06;
+/// Fraction of a second a bullet impact particle survives.
+const IMPACT_PARTICLE_LIFETIME: f32 = 0.35;
 
 fn print_help(program: &str) {
     println!("Usage: {program} [OPTIONS]");
@@ -181,9 +192,29 @@ struct SoundEvent {
     player: Option<i32>,
 }
 
+/// Authoritative-world events that spawn client-side visual effects.
+#[derive(Debug, Clone)]
+enum EffectSpawn {
+    /// A player fired a weapon: spawn a casing and a muzzle flash.
+    WeaponFire { player: i32 },
+    /// A bullet travelled from `start` to `end`.
+    Tracer { start: Vector3, end: Vector3 },
+    /// A bullet or spade hit a block.
+    BlockHit {
+        position: Vector3,
+        block: IntVector3,
+        normal: IntVector3,
+    },
+    /// A grenade exploded at `position`.
+    Explosion { position: Vector3 },
+    /// A chunk of blocks broke off the map.
+    FallingBlocks { blocks: Vec<IntVector3> },
+}
+
 #[derive(Clone)]
 struct AudioQueue {
     events: Arc<Mutex<Vec<SoundEvent>>>,
+    effects: Arc<Mutex<Vec<EffectSpawn>>>,
 }
 
 impl AudioQueue {
@@ -192,6 +223,10 @@ impl AudioQueue {
             .lock()
             .unwrap()
             .push(SoundEvent { kind, player });
+    }
+
+    fn push_effect(&self, effect: EffectSpawn) {
+        self.effects.lock().unwrap().push(effect);
     }
 }
 
@@ -209,6 +244,7 @@ impl WorldListener for AudioQueue {
 
     fn player_fired_weapon(&mut self, player_id: i32) {
         self.push(SoundKind::WeaponFire, Some(player_id));
+        self.push_effect(EffectSpawn::WeaponFire { player: player_id });
     }
 
     fn player_dry_fired_weapon(&mut self, player_id: i32) {
@@ -230,19 +266,45 @@ impl WorldListener for AudioQueue {
     fn player_hit_block_with_spade(
         &mut self,
         player_id: i32,
-        _hit_pos: Vector3,
-        _block_pos: IntVector3,
-        _normal: IntVector3,
+        hit_pos: Vector3,
+        block_pos: IntVector3,
+        normal: IntVector3,
     ) {
         self.push(SoundKind::Sfx(Sfx::BlockDestroy), Some(player_id));
+        self.push_effect(EffectSpawn::BlockHit {
+            position: hit_pos,
+            block: block_pos,
+            normal,
+        });
     }
 
-    fn bullet_hit_block(&mut self, _hit_pos: Vector3, _block_pos: IntVector3, _normal: IntVector3) {
+    fn bullet_hit_block(&mut self, hit_pos: Vector3, block_pos: IntVector3, normal: IntVector3) {
         self.push(SoundKind::Sfx(Sfx::BlockDestroy), None);
+        self.push_effect(EffectSpawn::BlockHit {
+            position: hit_pos,
+            block: block_pos,
+            normal,
+        });
     }
 
-    fn grenade_exploded(&mut self, _grenade: &osp_client::Grenade) {
+    fn add_bullet_tracer(&mut self, _player_id: i32, muzzle_pos: Vector3, hit_pos: Vector3) {
+        self.push_effect(EffectSpawn::Tracer {
+            start: muzzle_pos,
+            end: hit_pos,
+        });
+    }
+
+    fn grenade_exploded(&mut self, grenade: &osp_client::Grenade) {
         self.push(SoundKind::Sfx(Sfx::Explosion), None);
+        self.push_effect(EffectSpawn::Explosion {
+            position: grenade.position(),
+        });
+    }
+
+    fn blocks_fell(&mut self, blocks: Vec<IntVector3>) {
+        if !blocks.is_empty() {
+            self.push_effect(EffectSpawn::FallingBlocks { blocks });
+        }
     }
 
     fn local_player_hurt(
@@ -292,6 +354,10 @@ struct Graphics {
     renderer: Renderer,
     audio: Option<AudioEngine>,
     audio_queue: Arc<Mutex<Vec<SoundEvent>>>,
+    effect_queue: Arc<Mutex<Vec<EffectSpawn>>>,
+    /// Short-lived client entities (tracers, casings, particles, smoke,
+    /// falling blocks) simulated against the client map.
+    entities: LocalEntityList,
     game: osp_server::LocalMatch,
     camera: Camera,
     hud: Hud,
@@ -307,6 +373,7 @@ impl Graphics {
         window: Arc<Window>,
         game: osp_server::LocalMatch,
         audio_queue: Arc<Mutex<Vec<SoundEvent>>>,
+        effect_queue: Arc<Mutex<Vec<EffectSpawn>>>,
         renderer: Renderer,
     ) -> Result<Self, String> {
         let audio = match AudioEngine::new() {
@@ -326,6 +393,8 @@ impl Graphics {
             renderer,
             audio,
             audio_queue,
+            effect_queue,
+            entities: LocalEntityList::new(),
             game,
             camera: Camera::default(),
             hud: Hud::new(),
@@ -472,6 +541,8 @@ impl Graphics {
 
         self.sync_camera();
         self.drain_audio();
+        self.spawn_effects();
+        self.update_entities(dt);
     }
 
     /// All visible player models from the client world, excluding the local
@@ -566,6 +637,264 @@ impl Graphics {
         }
     }
 
+    /// Turns queued authoritative-world events into local effect entities.
+    ///
+    /// The server listener already saw the authoritative positions, so the
+    /// tracer and explosion events carry exact world coordinates. Casing and
+    /// muzzle-flash spawns look the player up in the client world, which the
+    /// snapshot that produced the event has just updated.
+    fn spawn_effects(&mut self) {
+        let effects: Vec<EffectSpawn> = self.effect_queue.lock().unwrap().drain(..).collect();
+        for effect in effects {
+            match effect {
+                EffectSpawn::WeaponFire { player } => {
+                    let Some((eye, front, right)) = self
+                        .game
+                        .client_world()
+                        .get_player(player as usize)
+                        .map(|player| (player.eye(), player.front(), player.right()))
+                    else {
+                        continue;
+                    };
+                    let muzzle = eye + front * 0.35;
+                    let fly = (right + Vector3::make(0.0, 0.0, 0.55)).normalize();
+                    self.entities
+                        .push(LocalEntity::GunCasing(GunCasing::new(muzzle, front, fly)));
+
+                    // A very brief additive flash at the muzzle.
+                    let mut flash = ParticleSpriteEntity::new(Vector4::make(1.0, 0.82, 0.32, 1.0));
+                    flash.set_life_time(0.06, 0.0, 0.06);
+                    flash.set_trajectory(muzzle, Vector3::zero(), 1.0, 0.0);
+                    flash.set_radius(0.09, 0.0, 1.0);
+                    flash.set_additive(true);
+                    flash.set_block_hit_action(BlockHitAction::Ignore);
+                    self.entities.push(LocalEntity::Particle(flash));
+                }
+                EffectSpawn::Tracer { start, end } => {
+                    if (end - start).length() > 1e-4 {
+                        self.entities
+                            .push(LocalEntity::Tracer(Tracer::with_random_offset(
+                                start,
+                                end,
+                                BULLET_VELOCITY,
+                            )));
+                    }
+                }
+                EffectSpawn::BlockHit {
+                    position,
+                    block,
+                    normal,
+                } => {
+                    // Bullet/spade hit positions sit exactly on the block
+                    // face; push the debris slightly outward so it does not
+                    // start inside the solid voxel.
+                    let surface = position
+                        + Vector3::make(normal.x as f32, normal.y as f32, normal.z as f32) * 0.15;
+                    let color = self.block_hit_color(block);
+                    for _ in 0..5 {
+                        let velocity = Vector3::make(
+                            random_unit() * 3.5,
+                            random_unit() * 3.5,
+                            1.0 + sample_random_float() * 2.0,
+                        );
+                        push_particle(
+                            &mut self.entities,
+                            surface,
+                            velocity,
+                            color,
+                            0.045 + sample_random_float() * 0.03,
+                            IMPACT_PARTICLE_LIFETIME,
+                            false,
+                            1.0,
+                        );
+                    }
+
+                    let mut dust =
+                        SmokeSpriteEntity::new(Vector4::make(0.55, 0.50, 0.44, 0.55), 60.0);
+                    dust.particle.set_life_time(0.35, 0.02, 0.3);
+                    dust.particle
+                        .set_trajectory(surface, Vector3::make(0.0, 0.0, 0.6), 0.7, -0.05);
+                    dust.particle.set_radius(0.12, 0.35, 0.8);
+                    dust.particle.set_block_hit_action(BlockHitAction::Ignore);
+                    self.entities.push(LocalEntity::Smoke(dust));
+                }
+                EffectSpawn::Explosion { position } => {
+                    for _ in 0..9 {
+                        let offset = Vector3::make(
+                            random_unit() * 0.5,
+                            random_unit() * 0.5,
+                            sample_random_float() * 0.8,
+                        );
+                        let velocity = Vector3::make(
+                            random_unit() * 2.5,
+                            random_unit() * 2.5,
+                            1.0 + sample_random_float() * 2.5,
+                        );
+                        let color =
+                            Vector4::make(1.0, 0.45 + sample_random_float() * 0.35, 0.12, 1.0);
+                        push_particle(
+                            &mut self.entities,
+                            position + offset,
+                            velocity,
+                            color,
+                            0.12 + sample_random_float() * 0.12,
+                            0.5 + sample_random_float() * 0.5,
+                            true,
+                            0.4,
+                        );
+                    }
+                    for _ in 0..7 {
+                        let offset = Vector3::make(
+                            random_unit() * 0.7,
+                            random_unit() * 0.7,
+                            sample_random_float() * 0.7,
+                        );
+                        let velocity = Vector3::make(
+                            random_unit() * 0.8,
+                            random_unit() * 0.8,
+                            0.6 + sample_random_float() * 0.8,
+                        );
+                        let mut smoke = SmokeSpriteEntity::with_type(
+                            Vector4::make(0.30, 0.30, 0.32, 0.55),
+                            60.0,
+                            SmokeType::Explosion,
+                        );
+                        smoke
+                            .particle
+                            .set_life_time(1.0 + sample_random_float() * 0.6, 0.05, 0.8);
+                        smoke
+                            .particle
+                            .set_trajectory(position + offset, velocity, 0.8, -0.05);
+                        smoke
+                            .particle
+                            .set_radius(0.45 + sample_random_float() * 0.35, 0.9, 0.8);
+                        smoke.particle.set_block_hit_action(BlockHitAction::Ignore);
+                        self.entities.push(LocalEntity::Smoke(smoke));
+                    }
+                }
+                EffectSpawn::FallingBlocks { blocks } => {
+                    // A huge structural collapse would allocate a very large
+                    // chunk; normal gameplay clusters are small. Skip the
+                    // visual chunk (the map edit itself is unaffected) rather
+                    // than risk a memory spike on a low-RAM machine.
+                    if !blocks.is_empty() && blocks.len() <= 512 {
+                        if let Ok(block) = FallingBlock::new(&blocks) {
+                            self.entities.push(LocalEntity::FallingBlock(block));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Advances the local entities against the client map and prunes expired
+    /// ones. An empty list is a no-op (and never panics).
+    fn update_entities(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, 0.1);
+        if dt <= 0.0 {
+            return;
+        }
+        let Some(map) = self.game.client_world().map() else {
+            return;
+        };
+        let clip = |x: i32, y: i32, z: i32| map.is_solid(x, y, z);
+        self.entities.update(dt, &clip);
+    }
+
+    /// Converts simulated entities into renderer instances.
+    fn collect_effects(&self) -> Vec<EffectInstance> {
+        let mut effects = Vec::with_capacity(self.entities.len());
+        for entity in self.entities.entities() {
+            match entity {
+                LocalEntity::Tracer(tracer) => {
+                    let Some((start, end)) = tracer.visible_segment() else {
+                        continue;
+                    };
+                    let color = tracer.color();
+                    effects.push(EffectInstance::Tracer {
+                        start: vec3_array(start),
+                        end: vec3_array(end),
+                        width: 0.045,
+                        color: [color.x, color.y, color.z, color.w],
+                    });
+                }
+                LocalEntity::GunCasing(casing) => {
+                    effects.push(EffectInstance::Sprite {
+                        position: vec3_array(casing.position()),
+                        size: CASING_SIZE,
+                        color: [0.85, 0.68, 0.24, 1.0],
+                    });
+                }
+                LocalEntity::Particle(particle) => {
+                    let color = particle.color();
+                    let alpha = (color.w * particle.fade_alpha()).clamp(0.0, 1.0);
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    effects.push(EffectInstance::Sprite {
+                        position: vec3_array(particle.position()),
+                        size: particle.size().max(0.01),
+                        color: [color.x, color.y, color.z, alpha],
+                    });
+                }
+                LocalEntity::Smoke(smoke) => {
+                    let particle = &smoke.particle;
+                    let color = particle.color();
+                    let alpha = (color.w * particle.fade_alpha()).clamp(0.0, 1.0);
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    effects.push(EffectInstance::Smoke {
+                        position: vec3_array(particle.position()),
+                        size: particle.size().max(0.05),
+                        color: [color.x, color.y, color.z, alpha],
+                    });
+                }
+                LocalEntity::FallingBlock(block) => {
+                    let size = block.size();
+                    let half_extents = [
+                        (size.x as f32 * 0.5).max(0.05),
+                        (size.y as f32 * 0.5).max(0.05),
+                        (size.z as f32 * 0.5).max(0.05),
+                    ];
+                    effects.push(EffectInstance::Block {
+                        center: vec3_array(block.position()),
+                        half_extents,
+                        axes: block_axes(&block.matrix()),
+                        color: [0.56, 0.50, 0.44, 1.0],
+                    });
+                }
+                LocalEntity::Corpse(_) => {}
+            }
+        }
+        effects
+    }
+
+    /// Color of the hit block, falling back to a neutral stone tone when the
+    /// position is outside the map or no map is loaded.
+    fn block_hit_color(&self, block: IntVector3) -> Vector4 {
+        let packed = self
+            .game
+            .client_world()
+            .map()
+            .filter(|map| {
+                block.x >= 0
+                    && block.y >= 0
+                    && block.z >= 0
+                    && (block.x as usize) < map.width()
+                    && (block.y as usize) < map.height()
+                    && (block.z as usize) < map.depth()
+            })
+            .map(|map| map.get_color(block.x, block.y, block.z))
+            .unwrap_or(0x00b0_9c_84);
+        Vector4::make(
+            (packed & 0xff) as f32 / 255.0,
+            ((packed >> 8) & 0xff) as f32 / 255.0,
+            ((packed >> 16) & 0xff) as f32 / 255.0,
+            1.0,
+        )
+    }
+
     fn turn_local_player(&mut self, longitude: f32, latitude: f32) {
         // The camera reads the authoritative player, so turn it on the server.
         let index = self.game.local_player_id() as usize;
@@ -590,6 +919,40 @@ impl Graphics {
         }
         self.cursor_grabbed = grabbed;
     }
+}
+
+fn vec3_array(v: Vector3) -> [f32; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// Uniform random value in `[-1, 1]`.
+fn random_unit() -> f32 {
+    sample_random_float() * 2.0 - 1.0
+}
+
+/// Builds a debris particle with the shared fade and collision rules.
+#[allow(clippy::too_many_arguments)]
+fn push_particle(
+    list: &mut LocalEntityList,
+    position: Vector3,
+    velocity: Vector3,
+    color: Vector4,
+    size: f32,
+    lifetime: f32,
+    additive: bool,
+    gravity_scale: f32,
+) {
+    let mut particle = ParticleSpriteEntity::new(color);
+    particle.set_life_time(lifetime, 0.02, (lifetime * 0.6).max(0.01));
+    particle.set_trajectory(position, velocity, 0.6, gravity_scale);
+    particle.set_radius(size, size * 0.6, 0.9);
+    particle.set_rotation(
+        sample_random_float() * std::f32::consts::TAU,
+        random_unit() * 4.0,
+    );
+    particle.set_additive(additive);
+    particle.set_block_hit_action(BlockHitAction::BounceWeak);
+    list.push(LocalEntity::Particle(particle));
 }
 
 // ---------------------------------------------------------------------------
@@ -686,12 +1049,15 @@ impl App {
         eprintln!("using the procedural map (no assets bundled)");
         let mut game = osp_server::LocalMatch::new().map_err(|e| e.to_string())?;
 
-        // Route authoritative world events (footsteps, shots, hits) to audio.
+        // Route authoritative world events (footsteps, shots, hits) to audio
+        // and to the local effect spawner.
         let audio_queue = Arc::new(Mutex::new(Vec::new()));
+        let effect_queue = Arc::new(Mutex::new(Vec::new()));
         game.server_mut()
             .world_mut()
             .set_listener(Some(Box::new(AudioQueue {
                 events: audio_queue.clone(),
+                effects: effect_queue.clone(),
             })));
 
         let renderer = Renderer::new(
@@ -699,7 +1065,7 @@ impl App {
             game.client_world().map().expect("local match has a map"),
         )?;
 
-        let graphics = Graphics::new(gpu, window, game, audio_queue, renderer)?;
+        let graphics = Graphics::new(gpu, window, game, audio_queue, effect_queue, renderer)?;
         self.camera = graphics.camera;
         self.graphics = Some(graphics);
         eprintln!(
@@ -804,12 +1170,14 @@ impl ApplicationHandler for App {
                     graphics.refresh_hud();
                     let players = graphics.collect_player_models();
                     let viewmodel = graphics.local_viewmodel();
+                    let effects = graphics.collect_effects();
                     let hud_bitmap = graphics.hud_bitmap.as_ref();
                     if let Err(err) = graphics.renderer.draw_with_players(
                         &mut graphics.gpu,
                         &graphics.camera,
                         &players,
                         viewmodel,
+                        &effects,
                         hud_bitmap,
                     ) {
                         eprintln!("openspades: render error: {err}");

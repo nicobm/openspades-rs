@@ -11,6 +11,7 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
 use crate::device::Gpu;
+use crate::effects::{EffectInstance, EffectRenderer};
 use crate::models::{DEPTH_FORMAT, PlayerModel, PlayerModelRenderer, WeaponKind};
 use crate::overlay::OverlayRenderer;
 use crate::terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh_region};
@@ -42,6 +43,8 @@ pub struct Renderer {
     overlay: OverlayRenderer,
     /// Player models and the first-person viewmodel.
     models: PlayerModelRenderer,
+    /// Short-lived effects (tracers, casings, particles, smoke, falling blocks).
+    effects: EffectRenderer,
 }
 
 impl Renderer {
@@ -191,6 +194,7 @@ impl Renderer {
             },
             overlay: OverlayRenderer::new(device, format),
             models: PlayerModelRenderer::new(device, format),
+            effects: EffectRenderer::new(device, format),
         })
     }
 
@@ -348,12 +352,14 @@ impl Renderer {
         encoder.finish()
     }
 
-    /// Encodes the terrain, the player models, the first-person viewmodel and,
-    /// when `overlay` is given, the 2D HUD into `view`.
+    /// Encodes the terrain, the player models, the first-person viewmodel, the
+    /// short-lived effects and, when `overlay` is given, the 2D HUD into `view`.
     ///
     /// Model passes load the terrain color and depth, so players are correctly
     /// occluded by the world; the viewmodel is drawn afterwards without depth
-    /// testing so the local player always sees their gun.
+    /// testing so the local player always sees their gun. Effects are drawn
+    /// after the viewmodel with depth testing but no depth writes, and the HUD
+    /// goes on top last.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_with_players(
         &mut self,
@@ -364,17 +370,18 @@ impl Renderer {
         camera: &Camera,
         players: &[PlayerModel],
         viewmodel: Option<WeaponKind>,
+        effects: &[EffectInstance],
         overlay: Option<&osp_core::bitmap::Bitmap>,
     ) -> wgpu::CommandBuffer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("terrain + models + overlay frame"),
+            label: Some("terrain + models + effects + overlay frame"),
         });
         self.encode_terrain(device, queue, &mut encoder, view, size, camera);
 
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+        let view_projection = camera.view_projection(aspect);
         if !players.is_empty() {
             self.models.update_players(device, players);
-            let view_projection = camera.view_projection(aspect);
             self.models.encode(
                 queue,
                 &mut encoder,
@@ -389,6 +396,16 @@ impl Renderer {
             self.models
                 .encode_viewmodel(queue, &mut encoder, view, &projection);
         }
+
+        self.effects.update(device, queue, effects);
+        self.effects.encode(
+            queue,
+            &mut encoder,
+            view,
+            &self.depth_view,
+            &view_projection,
+        );
+
         if let Some(bitmap) = overlay {
             self.overlay.upload(device, queue, bitmap);
             self.overlay.encode(&mut encoder, view);
@@ -420,8 +437,9 @@ impl Renderer {
         Ok(())
     }
 
-    /// Draws the complete scene: terrain, player models, the local viewmodel
-    /// and the optional HUD. This is the path the interactive app uses.
+    /// Draws the complete scene: terrain, player models, the local viewmodel,
+    /// short-lived effects and the optional HUD. This is the path the
+    /// interactive app uses.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_with_players(
         &mut self,
@@ -429,6 +447,7 @@ impl Renderer {
         camera: &Camera,
         players: &[PlayerModel],
         viewmodel: Option<WeaponKind>,
+        effects: &[EffectInstance],
         overlay: Option<&osp_core::bitmap::Bitmap>,
     ) -> Result<(), String> {
         let Some(frame) = gpu.acquire()? else {
@@ -445,6 +464,7 @@ impl Renderer {
             camera,
             players,
             viewmodel,
+            effects,
             overlay,
         );
         gpu.queue.submit(Some(command));
