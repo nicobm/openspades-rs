@@ -161,7 +161,7 @@ fn cpuid(leaf: u32) -> [u32; 4] {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::__cpuid;
 
-    let result = unsafe { __cpuid(leaf) };
+    let result = __cpuid(leaf);
     [result.eax, result.ebx, result.ecx, result.edx]
 }
 

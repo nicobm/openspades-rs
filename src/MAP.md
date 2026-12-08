@@ -53,7 +53,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | SceneDefinition / model formats | `osp-client::scene` / `voxel_model_loader` | done | projection/view matrices, KV6 + `.meta.json` |
 | Client camera modes | `osp-client::camera_mode` | done | predicate helpers |
 | Noise samplers | `osp-client::noise` | done | 1-D coherent noise |
-| Fonts (FreeType replacement) | `osp-ui::font` | open | `ab_glyph`/`fontdue` |
+| Fonts (FreeType replacement) | `osp-ui::font` | done | code-defined 5x7 bitmap font |
 | I18n catalog (`Locales/*.json`) | `osp-core::i18n` | done | JSON catalogs + plural expression parser |
 | CP437 strings | `osp-core::cp437` | done | protocol encoding, table defined in code |
 | Server list / package update | `osp-net` | open | HTTP via `ureq` + `rustls` |
@@ -98,9 +98,11 @@ The original's 68 AngelScript files (~13.7k lines) are rewritten in Rust; none a
 
 | Unit | Crate | Status |
 |---|---|---|
-| View/widget framework | `osp-ui` | open |
-| Startup screen, main menu, server list | `osp-ui` | open |
-| Console + chat + scoreboard + HUD | `osp-ui` | open |
+| View/widget framework | `osp-ui::view` | done | labels, panels, buttons, vertical list |
+| Main menu | `osp-ui::menu` | done | items, navigation, actions |
+| Startup screen, server list | `osp-ui` | open |
+| HUD + chat + scoreboard | `osp-ui::hud` | done | crosshair, health, ammo, chat, scoreboard |
+| Console | `osp-ui` | open |
 | Preferences / config views | `osp-ui` | open |
 
 ### Wave 6 — audio

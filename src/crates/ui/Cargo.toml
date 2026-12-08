@@ -1,0 +1,10 @@
+[package]
+name = "osp-ui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "OpenSpades UI: code-defined font, views, HUD and menus (no assets)"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+osp-core = { path = "../core" }

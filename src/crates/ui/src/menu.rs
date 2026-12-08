@@ -1,0 +1,314 @@
+//! The main menu model.
+//!
+//! The menu is intentionally data-first: keyboard and mouse handlers update the
+//! selection, `activate` returns a [`MenuAction`], and `draw` paints the menu
+//! with the code-defined font. The application decides what an action means.
+
+use osp_core::bitmap::Bitmap;
+
+use crate::draw;
+use crate::font::BitmapFont;
+use crate::view::{Color, Rect};
+
+/// What the main menu can ask the application to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuAction {
+    JoinServer,
+    Preferences,
+    Quit,
+}
+
+impl MenuAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::JoinServer => "Join server",
+            Self::Preferences => "Preferences",
+            Self::Quit => "Quit",
+        }
+    }
+}
+
+/// One menu row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    pub label: String,
+    pub action: MenuAction,
+}
+
+impl MenuItem {
+    pub fn new(action: MenuAction) -> Self {
+        Self {
+            label: action.label().to_owned(),
+            action,
+        }
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+}
+
+/// Keyboard events understood by the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKey {
+    Up,
+    Down,
+    Enter,
+    Escape,
+}
+
+/// The main menu model with retained selection and item rectangles.
+#[derive(Debug, Clone)]
+pub struct Menu {
+    pub title: String,
+    items: Vec<MenuItem>,
+    selected: usize,
+    rect: Rect,
+    font: BitmapFont,
+    item_padding: i32,
+    item_spacing: i32,
+    pub panel_color: Color,
+    pub border_color: Color,
+    pub normal_color: Color,
+    pub selected_color: Color,
+    pub text_color: Color,
+    pub selected_text_color: Color,
+    pub muted_color: Color,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Self::main()
+    }
+}
+
+impl Menu {
+    /// The default main menu: Join server, Preferences, Quit.
+    pub fn main() -> Self {
+        Self::new(vec![
+            MenuItem::new(MenuAction::JoinServer),
+            MenuItem::new(MenuAction::Preferences),
+            MenuItem::new(MenuAction::Quit),
+        ])
+    }
+
+    /// Builds a menu from arbitrary items. An empty menu has no selection and
+    /// `activate` returns `None`.
+    pub fn new(items: Vec<MenuItem>) -> Self {
+        Self {
+            title: "OPENSPADES".to_owned(),
+            items,
+            selected: 0,
+            rect: Rect::ZERO,
+            font: BitmapFont::new(),
+            item_padding: 8,
+            item_spacing: 6,
+            panel_color: Color::rgba(10, 16, 22, 210),
+            border_color: Color::rgba(140, 155, 170, 200),
+            normal_color: Color::rgba(28, 36, 46, 200),
+            selected_color: Color::rgba(70, 95, 118, 240),
+            text_color: Color::WHITE,
+            selected_text_color: Color::YELLOW,
+            muted_color: Color::rgba(160, 168, 176, 220),
+        }
+    }
+
+    pub fn with_font(mut self, font: BitmapFont) -> Self {
+        self.font = font;
+        self
+    }
+
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    pub fn items(&self) -> &[MenuItem] {
+        &self.items
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub fn selected_action(&self) -> Option<MenuAction> {
+        self.items.get(self.selected).map(|item| item.action)
+    }
+
+    /// Moves the selection down, wrapping at the end.
+    pub fn select_next(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
+        self.selected = (self.selected + 1) % self.items.len();
+    }
+
+    /// Moves the selection up, wrapping at the start.
+    pub fn select_previous(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
+        self.selected = if self.selected == 0 {
+            self.items.len() - 1
+        } else {
+            self.selected - 1
+        };
+    }
+
+    /// Selects an item by index. Returns `false` for an out-of-range index.
+    pub fn select(&mut self, index: usize) -> bool {
+        if index < self.items.len() {
+            self.selected = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Activates the current selection and returns its action.
+    ///
+    /// A menu always selects an item; an empty custom menu has nothing to
+    /// activate, so it falls back to [`MenuAction::Quit`]. Use
+    /// [`Menu::selected_action`] when an `Option` is wanted.
+    pub fn activate(&mut self) -> MenuAction {
+        self.selected_action().unwrap_or(MenuAction::Quit)
+    }
+
+    /// Handles a keyboard event. Up/Down change the selection; Enter activates
+    /// the current item and returns its action.
+    pub fn on_key(&mut self, key: MenuKey) -> Option<MenuAction> {
+        match key {
+            MenuKey::Up => {
+                self.select_previous();
+                None
+            }
+            MenuKey::Down => {
+                self.select_next();
+                None
+            }
+            MenuKey::Enter => Some(self.activate()),
+            MenuKey::Escape => None,
+        }
+    }
+
+    /// Changes the selection if the pointer is over an item.
+    ///
+    /// Returns whether the selection changed.
+    pub fn on_mouse_move(&mut self, x: i32, y: i32) -> bool {
+        if let Some(index) = self.item_at(x, y)
+            && self.selected != index
+        {
+            self.selected = index;
+            return true;
+        }
+        false
+    }
+
+    /// Clicks at `(x, y)`. If an item is hit, it becomes selected and its action
+    /// is returned.
+    pub fn on_click(&mut self, x: i32, y: i32) -> Option<MenuAction> {
+        let index = self.item_at(x, y)?;
+        self.selected = index;
+        self.selected_action()
+    }
+
+    pub fn layout(&mut self, rect: Rect) {
+        self.rect = rect;
+    }
+
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// Returns the rectangle of an item after [`Menu::layout`].
+    pub fn item_rect(&self, index: usize) -> Option<Rect> {
+        if index >= self.items.len() {
+            return None;
+        }
+        let item_height = self.item_height();
+        let total_height = self.items.len() as i32 * item_height
+            + self.items.len().saturating_sub(1) as i32 * self.item_spacing;
+        let start_y = self.rect.y + (self.rect.height - total_height) / 2;
+        let item_width = (self.rect.width * 3 / 4).max(140).min(self.rect.width);
+        let x = self.rect.x + (self.rect.width - item_width) / 2;
+        let y = start_y + index as i32 * (item_height + self.item_spacing);
+        Some(Rect::new(x, y, item_width, item_height))
+    }
+
+    fn item_height(&self) -> i32 {
+        self.font.glyph_height() as i32 + self.item_padding * 2
+    }
+
+    fn item_at(&self, x: i32, y: i32) -> Option<usize> {
+        (0..self.items.len()).find(|&index| {
+            self.item_rect(index)
+                .is_some_and(|rect| rect.contains(x, y))
+        })
+    }
+
+    /// Paints the title, items and footer into `bitmap`.
+    pub fn draw(&self, bitmap: &mut Bitmap) {
+        if self.rect.is_empty() {
+            return;
+        }
+
+        let title_font = BitmapFont::with_scale(2);
+        let (title_width, _) = title_font.measure_text(&self.title);
+        title_font.draw_text(
+            bitmap,
+            self.rect.x + (self.rect.width - title_width as i32) / 2,
+            self.rect.y + 12,
+            &self.title,
+            self.selected_text_color,
+        );
+
+        for index in 0..self.items.len() {
+            let Some(rect) = self.item_rect(index) else {
+                continue;
+            };
+            let selected = index == self.selected;
+            let background = if selected {
+                self.selected_color
+            } else {
+                self.normal_color
+            };
+            draw::fill_rect(bitmap, rect, background);
+            draw::stroke_rect(
+                bitmap,
+                rect,
+                if selected {
+                    self.selected_text_color
+                } else {
+                    self.border_color
+                },
+                1,
+            );
+
+            let item = &self.items[index];
+            let (text_width, text_height) = self.font.measure_text(&item.label);
+            let text_color = if selected {
+                self.selected_text_color
+            } else {
+                self.text_color
+            };
+            self.font.draw_text(
+                bitmap,
+                rect.x + (rect.width - text_width as i32) / 2,
+                rect.y + (rect.height - text_height as i32) / 2,
+                &item.label,
+                text_color,
+            );
+        }
+
+        let footer = "UP/DOWN SELECT   ENTER ACTIVATE";
+        let (footer_width, footer_height) = self.font.measure_text(footer);
+        self.font.draw_text(
+            bitmap,
+            self.rect.x + (self.rect.width - footer_width as i32) / 2,
+            self.rect.bottom() - footer_height as i32 - 10,
+            footer,
+            self.muted_color,
+        );
+    }
+}

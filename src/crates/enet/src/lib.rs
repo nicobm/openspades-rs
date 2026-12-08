@@ -7,5 +7,7 @@
 //! of it next.
 
 pub mod protocol;
+pub mod range;
 
 pub use protocol::{Command, CommandHeader, Datagram, DatagramCommand, ProtocolHeader};
+pub use range::RangeCoder;
