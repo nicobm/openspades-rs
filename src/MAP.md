@@ -72,6 +72,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 
 | Local in-process server | `osp-server` | done | authoritative world, snapshots |
 | Simple bots | `src/server/bots` | done | wander, jump, fire bursts |
+| Server→client loopback | `src/server/tests` | done | snapshots applied with `WorldSync` |
 
 | Unit | Crate | Status | Notes |
 |---|---|---|---|
