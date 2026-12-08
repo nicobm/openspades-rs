@@ -1310,6 +1310,7 @@ dependencies = [
  "osp-core",
  "osp-render",
  "osp-server",
+ "osp-ui",
  "winit",
 ]
 

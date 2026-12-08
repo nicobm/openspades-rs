@@ -7,11 +7,13 @@
 pub mod camera;
 pub mod device;
 pub mod headless;
+pub mod overlay;
 pub mod renderer;
 pub mod terrain;
 
 pub use camera::Camera;
 pub use device::Gpu;
-pub use headless::{render as render_headless, HeadlessImage};
+pub use headless::{HeadlessImage, render as render_headless};
+pub use overlay::OverlayRenderer;
 pub use renderer::Renderer;
-pub use terrain::{build_terrain_mesh, build_terrain_mesh_region, TerrainMesh, TerrainVertex};
+pub use terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh, build_terrain_mesh_region};

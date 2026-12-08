@@ -11,7 +11,8 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
 use crate::device::Gpu;
-use crate::terrain::{build_terrain_mesh_region, TerrainMesh, TerrainVertex};
+use crate::overlay::OverlayRenderer;
+use crate::terrain::{TerrainMesh, TerrainVertex, build_terrain_mesh_region};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const CHUNK: i32 = 32;
@@ -36,6 +37,9 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     depth_size: (u32, u32),
     clear: wgpu::Color,
+    /// 2D HUD overlay drawn after the terrain pass. Optional: nothing is drawn
+    /// unless a bitmap is supplied to [`Renderer::draw_with_overlay`].
+    overlay: OverlayRenderer,
 }
 
 impl Renderer {
@@ -61,13 +65,8 @@ impl Renderer {
                 let mut chunks = Vec::with_capacity((CHUNKS_PER_AXIS * CHUNKS_PER_AXIS) as usize);
                 for cy in 0..CHUNKS_PER_AXIS {
                     for cx in 0..CHUNKS_PER_AXIS {
-                        let mesh = build_terrain_mesh_region(
-                            map,
-                            cx * CHUNK,
-                            cy * CHUNK,
-                            CHUNK,
-                            CHUNK,
-                        );
+                        let mesh =
+                            build_terrain_mesh_region(map, cx * CHUNK, cy * CHUNK, CHUNK, CHUNK);
                         chunks.push(Chunk::new(device, &mesh));
                     }
                 }
@@ -188,6 +187,7 @@ impl Renderer {
                 b: 0.86,
                 a: 1.0,
             },
+            overlay: OverlayRenderer::new(device, format),
         })
     }
 
@@ -219,8 +219,7 @@ impl Renderer {
 
         for (cx, cy) in targets {
             let index = (cy * CHUNKS_PER_AXIS + cx) as usize;
-            let mesh =
-                build_terrain_mesh_region(map, cx * CHUNK, cy * CHUNK, CHUNK, CHUNK);
+            let mesh = build_terrain_mesh_region(map, cx * CHUNK, cy * CHUNK, CHUNK, CHUNK);
             let (vertex_buffer, index_buffer, index_count) = create_buffers(device, &mesh);
             let chunk = &mut self.chunks[index];
             chunk.vertex_buffer = vertex_buffer;
@@ -245,15 +244,25 @@ impl Renderer {
         }
     }
 
-    /// Encodes one terrain pass into `view`.
-    pub fn encode(
+    /// Access to the 2D overlay pipeline (used to upload HUD bitmaps directly).
+    pub fn overlay(&self) -> &OverlayRenderer {
+        &self.overlay
+    }
+
+    pub fn overlay_mut(&mut self) -> &mut OverlayRenderer {
+        &mut self.overlay
+    }
+
+    /// Records the terrain pass into `encoder`.
+    fn encode_terrain(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         size: (u32, u32),
         camera: &Camera,
-    ) -> wgpu::CommandBuffer {
+    ) {
         self.ensure_depth(device, size.0, size.1);
 
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
@@ -264,55 +273,97 @@ impl Renderer {
             bytemuck::cast_slice(&view_projection.m),
         );
 
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("terrain pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(self.clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        for chunk in &self.chunks {
+            pass.set_vertex_buffer(0, chunk.vertex_buffer.slice(..));
+            pass.set_index_buffer(chunk.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+        }
+    }
+
+    /// Encodes one terrain pass into `view`.
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+    ) -> wgpu::CommandBuffer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("terrain frame"),
         });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("terrain pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.clear),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            for chunk in &self.chunks {
-                pass.set_vertex_buffer(0, chunk.vertex_buffer.slice(..));
-                pass.set_index_buffer(
-                    chunk.index_buffer.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                pass.draw_indexed(0..chunk.index_count, 0, 0..1);
-            }
+        self.encode_terrain(device, queue, &mut encoder, view, size, camera);
+        encoder.finish()
+    }
+
+    /// Encodes one terrain pass followed by an optional HUD overlay pass.
+    ///
+    /// `overlay` is a window-sized UI bitmap (`None` keeps the plain 3D frame,
+    /// which is what the headless renderer uses).
+    pub fn encode_with_overlay(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &Camera,
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> wgpu::CommandBuffer {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("terrain + overlay frame"),
+        });
+        self.encode_terrain(device, queue, &mut encoder, view, size, camera);
+        if let Some(bitmap) = overlay {
+            self.overlay.upload(device, queue, bitmap);
+            self.overlay.encode(&mut encoder, view);
         }
         encoder.finish()
     }
 
     pub fn draw(&mut self, gpu: &mut Gpu, camera: &Camera) -> Result<(), String> {
+        self.draw_with_overlay(gpu, camera, None)
+    }
+
+    /// Draws the terrain and, when `overlay` is given, the 2D HUD on top.
+    pub fn draw_with_overlay(
+        &mut self,
+        gpu: &mut Gpu,
+        camera: &Camera,
+        overlay: Option<&osp_core::bitmap::Bitmap>,
+    ) -> Result<(), String> {
         let Some(frame) = gpu.acquire()? else {
             return Ok(());
         };
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let command = self.encode(&gpu.device, &gpu.queue, &view, gpu.size(), camera);
+        let command =
+            self.encode_with_overlay(&gpu.device, &gpu.queue, &view, gpu.size(), camera, overlay);
         gpu.queue.submit(Some(command));
         gpu.present(frame);
         Ok(())
@@ -330,10 +381,7 @@ impl Chunk {
     }
 }
 
-fn create_buffers(
-    device: &wgpu::Device,
-    mesh: &TerrainMesh,
-) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+fn create_buffers(device: &wgpu::Device, mesh: &TerrainMesh) -> (wgpu::Buffer, wgpu::Buffer, u32) {
     // wgpu rejects empty buffers, so a fully-air chunk gets a degenerate
     // triangle that is never visible.
     let (vertices, indices) = if mesh.vertices.is_empty() || mesh.indices.is_empty() {

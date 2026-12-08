@@ -26,13 +26,20 @@ use osp_audio::synth::Sfx;
 use osp_client::{
     BuildFailureReason, GameMap, PlayerInput, ToolType, WeaponInput, WeaponType, WorldListener,
 };
+use osp_core::bitmap::Bitmap;
 use osp_core::math::{IntVector3, Vector3};
 use osp_render::camera::Camera;
 use osp_render::device::Gpu;
 use osp_render::renderer::{Region, Renderer};
+use osp_ui::{BitmapFont, Hud};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FIXED_DT: f32 = 1.0 / 60.0;
+/// The HUD bitmap never gets smaller than this, so the layout stays readable
+/// on tiny windows; the overlay pass stretches it to the real viewport.
+const MIN_HUD_WIDTH: u32 = 640;
+const MIN_HUD_HEIGHT: u32 = 360;
+const HUD_MARGIN: i32 = 10;
 
 fn print_help(program: &str) {
     println!("Usage: {program} [OPTIONS]");
@@ -255,6 +262,15 @@ impl WorldListener for AudioQueue {
 // Graphics / game state
 // ---------------------------------------------------------------------------
 
+fn tool_name(tool: ToolType) -> &'static str {
+    match tool {
+        ToolType::Spade => "SPADE",
+        ToolType::Block => "BLOCK",
+        ToolType::Weapon => "WEAPON",
+        ToolType::Grenade => "GRENADE",
+    }
+}
+
 struct Graphics {
     window: Arc<Window>,
     gpu: Gpu,
@@ -263,6 +279,8 @@ struct Graphics {
     audio_queue: Arc<Mutex<Vec<SoundEvent>>>,
     game: osp_server::LocalMatch,
     camera: Camera,
+    hud: Hud,
+    hud_bitmap: Option<Bitmap>,
     last_frame: Instant,
     step_accumulator: f32,
     cursor_grabbed: bool,
@@ -295,6 +313,8 @@ impl Graphics {
             audio_queue,
             game,
             camera: Camera::default(),
+            hud: Hud::new(),
+            hud_bitmap: None,
             last_frame: Instant::now(),
             step_accumulator: 0.0,
             cursor_grabbed: false,
@@ -312,6 +332,82 @@ impl Graphics {
             let front = front.normalize();
             self.camera.yaw = front.y.atan2(front.x);
             self.camera.pitch = front.z.clamp(-1.0, 1.0).asin();
+        }
+    }
+
+    /// HUD bitmap size: the window size, but never below the minimum layout.
+    fn hud_size(&self) -> (usize, usize) {
+        let (width, height) = self.gpu.size();
+        (
+            width.max(MIN_HUD_WIDTH) as usize,
+            height.max(MIN_HUD_HEIGHT) as usize,
+        )
+    }
+
+    /// Allocates the HUD bitmap (or recreates it after a resize) and clears it
+    /// to transparent. Returns `false` when no bitmap could be allocated.
+    fn prepare_hud_bitmap(&mut self) -> bool {
+        let (width, height) = self.hud_size();
+        let matches = self
+            .hud_bitmap
+            .as_ref()
+            .is_some_and(|bitmap| bitmap.width() == width && bitmap.height() == height);
+        if !matches {
+            match Bitmap::new(width, height) {
+                Ok(bitmap) => {
+                    // Keep the 5x7 code-defined font readable at 720p and up.
+                    let scale = height / MIN_HUD_HEIGHT as usize;
+                    self.hud.font = BitmapFont::with_scale(scale.clamp(1, 3));
+                    self.hud_bitmap = Some(bitmap);
+                }
+                Err(err) => {
+                    eprintln!("hud: could not allocate a {width}x{height} bitmap: {err}");
+                    self.hud_bitmap = None;
+                    return false;
+                }
+            }
+        }
+        if let Some(bitmap) = self.hud_bitmap.as_mut() {
+            bitmap.pixels_mut().fill(0);
+        }
+        true
+    }
+
+    /// Repaints the local match HUD for the current frame.
+    fn refresh_hud(&mut self) {
+        if !self.prepare_hud_bitmap() {
+            return;
+        }
+
+        self.hud.health = self.game.local_health().unwrap_or(0).max(0);
+        self.hud.max_health = self.hud.max_health.max(1);
+        if let Some((clip, stock)) = self.game.local_ammo() {
+            self.hud.clip = clip.max(0) as u32;
+            self.hud.stock = stock.max(0) as u32;
+        }
+        self.hud.blocks = self.game.local_blocks().unwrap_or(0).max(0) as u32;
+        self.hud.grenades = self.game.local_grenades().unwrap_or(0).max(0) as u32;
+        self.hud.alive = self
+            .game
+            .local_player()
+            .map(|player| player.is_alive())
+            .unwrap_or(false);
+
+        let tool = self.game.local_tool();
+        let font = self.hud.font;
+        let accent = self.hud.accent;
+        let Some(bitmap) = self.hud_bitmap.as_mut() else {
+            return;
+        };
+
+        // Health, ammo, blocks, grenades, alive status and the crosshair.
+        self.hud.draw(bitmap);
+
+        // The Hud model has no tool field, so the selected tool is a small
+        // extra label drawn with the same font.
+        if let Some(tool) = tool {
+            let label = format!("TOOL {}", tool_name(tool));
+            font.draw_text(bitmap, HUD_MARGIN, HUD_MARGIN, &label, accent);
         }
     }
 
@@ -657,7 +753,13 @@ impl ApplicationHandler for App {
                         .min(0.1);
                     graphics.last_frame = now;
                     graphics.update_world(keys, primary, secondary, dt);
-                    if let Err(err) = graphics.renderer.draw(&mut graphics.gpu, &graphics.camera) {
+                    graphics.refresh_hud();
+                    let hud_bitmap = graphics.hud_bitmap.as_ref();
+                    if let Err(err) = graphics.renderer.draw_with_overlay(
+                        &mut graphics.gpu,
+                        &graphics.camera,
+                        hud_bitmap,
+                    ) {
                         eprintln!("openspades: render error: {err}");
                         event_loop.exit();
                     }
