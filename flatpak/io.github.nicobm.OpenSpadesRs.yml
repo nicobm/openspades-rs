@@ -27,19 +27,27 @@ modules:
     buildsystem: simple
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
+      build-args:
+        - --share=network
       env:
         CARGO_HOME: /run/build/openspades/.cargo-home
         CARGO_BUILD_JOBS: '1'
         CARGO_PROFILE_RELEASE_DEBUG: '0'
         CARGO_INCREMENTAL: '0'
     build-commands:
-      - cargo build --release --locked --manifest-path src/Cargo.toml
-      - install -Dm755 src/target/release/openspades /app/bin/openspades
-      - install -Dm644 openspades.desktop /app/share/applications/io.github.nicobm.OpenSpadesRs.desktop
-      - install -Dm644 openspades.svg /app/share/icons/hicolor/scalable/apps/io.github.nicobm.OpenSpadesRs.svg
-      - install -Dm644 io.github.nicobm.OpenSpadesRs.appdata.xml /app/share/metainfo/io.github.nicobm.OpenSpadesRs.appdata.xml
+      - cargo build --release --locked -p openspades
+      - install -Dm755 target/release/openspades /app/bin/openspades
+      - install -Dm644 flatpak/openspades.desktop /app/share/applications/io.github.nicobm.OpenSpadesRs.desktop
+      - install -Dm644 flatpak/openspades.svg /app/share/icons/hicolor/scalable/apps/io.github.nicobm.OpenSpadesRs.svg
+      - install -Dm644 flatpak/io.github.nicobm.OpenSpadesRs.appdata.xml /app/share/metainfo/io.github.nicobm.OpenSpadesRs.appdata.xml
       - install -Dm644 LICENSE.md /app/share/licenses/io.github.nicobm.OpenSpadesRs/LICENSE.md
       - install -Dm644 NOTICE.md /app/share/licenses/io.github.nicobm.OpenSpadesRs/NOTICE.md
     sources:
       - type: dir
-        path: .flatpak-src
+        path: ..
+        skip:
+          - .git
+          - .flatpak-builder
+          - build-dir
+          - target
+          - src/target

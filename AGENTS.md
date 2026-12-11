@@ -68,7 +68,7 @@ The port's own rules are in [`src/RULES.md`](src/RULES.md); decisions are in
   assets or C/C++.
 - Wayland only. Vulkan first, wgpu's OpenGL backend as the fallback.
 - The game binary must not link C/C++ libraries.
-- Only `build.py` and `agent_tools/*.py` may be Python (tooling).
+- All code, including developer tooling in `tools/`, is 100% Rust (no Python).
 - Low-RAM development: build and test with `--jobs 1` and no debuginfo.
 
 ## Layout and commands
@@ -77,20 +77,21 @@ The port's own rules are in [`src/RULES.md`](src/RULES.md); decisions are in
 src/game/     Rust client and shared engine crates
 src/server/   authoritative server, bots and the openspades-server binary
 docs/         handover and analysis notes
-agent_tools/  native development and test scripts (Python tooling)
+flatpak/      Flatpak manifest, desktop entry, icon and metainfo
+tools/        native development and test tools (Rust crate osp-tools)
 ```
 
 ```bash
 # windowed native test
-./agent_tools/playtest.py
-./agent_tools/playtest.py --connect aos://127.0.0.1:32887:0.75
+cargo run -p osp-tools --bin playtest
+cargo run -p osp-tools --bin playtest -- --connect aos://127.0.0.1:32887:0.75
 
 # standalone server
-./agent_tools/server.py --port 32887 --bots 10
+cargo run -p osp-tools --bin server -- --port 32887 --bots 10
 
 # tests
 CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
-  cargo test --jobs 1 --manifest-path src/Cargo.toml --workspace
+  cargo test --jobs 1 --workspace
 ```
 
 ## Before committing

@@ -1,3 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["game/core", "game/app", "game/client", "game/net", "game/enet", "game/codec", "game/audio", "game/render", "game/ui", "server"]

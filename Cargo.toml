@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "src/game/core",
+    "src/game/app",
+    "src/game/client",
+    "src/game/net",
+    "src/game/enet",
+    "src/game/codec",
+    "src/game/audio",
+    "src/game/render",
+    "src/game/ui",
+    "src/server",
+    "tools",
+]

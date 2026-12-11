@@ -1,0 +1,25 @@
+[package]
+name = "osp-tools"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "build-native"
+path = "src/bin/build_native.rs"
+
+[[bin]]
+name = "playtest"
+path = "src/bin/playtest.rs"
+
+[[bin]]
+name = "run-native"
+path = "src/bin/run_native.rs"
+
+[[bin]]
+name = "server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "test-workspace"
+path = "src/bin/test_workspace.rs"

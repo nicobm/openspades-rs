@@ -1,18 +1,15 @@
 # Rust / Cargo
+/target/
 /src/target/
+*.rs.bk
 
 # Flatpak build artifacts
-/.flatpak-src/
-/repo/
-/build-dir/
 /.flatpak-builder/
+/build-dir/
+/repo/
 
 # Local reference checkout (see src/REFERENCE.md)
 /reference/
-
-# Python tooling caches
-__pycache__/
-*.pyc
 
 # Logs and local renders
 *.log
