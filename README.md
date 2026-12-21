@@ -1,40 +1,25 @@
-# OpenSpades RS
+# openspades-rs _(openspades)_
+
+OpenSpades, rewritten in Rust
 
 **OpenSpades RS** is a **100% pure-Rust port** of OpenSpades (an open-source voxel first-person shooter compatible with **Ace of Spades 0.75**) and piqueserver for Linux. It features destructible voxel terrain, Capture the Flag and Territory Control modes, a `wgpu` Vulkan renderer (with automatic OpenGL fallback), procedurally synthesized audio, and an authoritative ENet/UDP server — with zero C, C++, or assembly in the game binary.
 
-## How to build
+The repository is named `openspades-rs`, while the Cargo package and client binary are named `openspades`; the workspace also contains the authoritative server, renderer, audio, UI, networking, and tooling crates.
 
-Build and install the Flatpak:
+## Table of Contents
 
-```bash
-flatpak-builder --user --install --force-clean build-dir flatpak/io.github.nicobm.OpenSpadesRs.yml
-flatpak run io.github.nicobm.OpenSpadesRs
-```
+- [Background](#background)
+- [Install](#install)
+- [Usage](#usage)
+- [Game Assets](#game-assets)
+- [Project Layout](#project-layout)
+- [Troubleshooting](#troubleshooting)
+- [Maintainers](#maintainers)
+- [Thanks](#thanks)
+- [Contributing](#contributing)
+- [License](#license)
 
-Or build and run natively with Cargo:
-
-```bash
-cargo build --release -p openspades
-cargo run --release -p openspades
-```
-
-## Index
-
-1. [Overview](#1-overview)
-2. [Technologies Used](#2-technologies-used)
-3. [Project Layout](#3-project-layout)
-4. [Game Assets](#4-game-assets)
-5. [System Dependencies](#5-system-dependencies)
-6. [Usage, Server & Developer Tools](#6-usage-server--developer-tools)
-7. [Controls](#7-controls)
-8. [Configuration and Data Directories](#8-configuration-and-data-directories)
-9. [Troubleshooting](#9-troubleshooting)
-10. [License](#10-license)
-11. [Credits and Acknowledgments](#11-credits-and-acknowledgments)
-
----
-
-## 1. Overview
+## Background
 
 OpenSpades is an open-source voxel first-person shooter and a compatible client of **Ace of Spades 0.75**, connecting to vanilla, pyspades, and pysnip servers. This repository is an **independent Rust port** derived from the source code of OpenSpades (client) and piqueserver (server). It does not contain the original C++ or Python trees; upstream code is used only as an external behavioral reference (see [`src/REFERENCE.md`](src/REFERENCE.md)).
 
@@ -53,7 +38,7 @@ The migration is tracked in [`src/MAP.md`](src/MAP.md), architecture decisions i
 
 ---
 
-## 2. Technologies Used
+### Technologies Used
 
 - **Language:** 100% pure Rust (Edition 2021), including all developer tools in [`tools/`](tools/). No C, C++, assembly, or `*-sys` crates that compile C/C++.
 - **Windowing & Graphics:** `winit` (Wayland-only) and `wgpu` (Vulkan primary, OpenGL fallback, embedded WGSL shaders compiled via `naga`).
@@ -64,58 +49,9 @@ The migration is tracked in [`src/MAP.md`](src/MAP.md), architecture decisions i
 
 ---
 
-## 3. Project Layout
+## Install
 
-```text
-openspades-rs/
-├── Cargo.toml                         # Workspace manifest
-├── Cargo.lock                         # Pinned dependency lockfile
-├── AGENTS.md                          # Agent instructions and upstream references
-├── LICENSE.md                         # GPL-3.0 license
-├── NOTICE.md                          # Attribution and license summary
-├── docs/
-│   ├── HANDOVER_PROMPT.md             # Next-session handover and deferred work
-│   └── PIQUESERVER_ANALYSIS.md        # Protocol analysis notes
-├── flatpak/
-│   ├── io.github.nicobm.OpenSpadesRs.yml
-│   ├── io.github.nicobm.OpenSpadesRs.appdata.xml
-│   ├── openspades.desktop
-│   └── openspades.svg
-├── tools/                             # Pure-Rust native developer & test tools (osp-tools)
-│   ├── Cargo.toml
-│   └── src/bin/
-│       ├── build_native.rs            # Release/debug build + workspace tests
-│       ├── playtest.rs                # Windowed local bot match launcher
-│       ├── run_native.rs              # Launch native binary
-│       ├── server.rs                  # Launch standalone openspades-server
-│       └── test_workspace.rs          # fmt, clippy -D warnings, cargo test
-└── src/
-    ├── MAP.md                         # Port plan and status
-    ├── DECISIONS.md                   # Architecture decisions (ADRs)
-    ├── GLOSSARY.md                    # Domain terms
-    ├── RULES.md                       # Behavior rules for the port
-    ├── game/
-    │   ├── core/                      # osp-core: math, strings, bitmap, voxel, streams
-    │   ├── app/                       # openspades: entry point and game loop
-    │   ├── codec/                     # osp-codec: image/audio/model formats
-    │   ├── net/                       # osp-net: ENet-compatible transport + protocol
-    │   ├── enet/                      # osp-enet: pure-Rust ENet client and server
-    │   ├── render/                    # osp-render: wgpu device, renderer, shaders
-    │   ├── client/                    # osp-client: world, player, weapons, game modes
-    │   ├── audio/                     # osp-audio: procedural synth, device, playback
-    │   └── ui/                        # osp-ui: menus, console, HUD
-    └── server/                        # osp-server: authoritative server and bots
-```
-
----
-
-## 4. Game Assets
-
-**No external game assets are required.** This repository does not include any maps, textures, models, sounds, fonts, or AngelScript files from the original OpenSpades. The voxel world (`GameMap::procedural()`), player models, UI font, and audio (`osp-audio::synth`) are all generated procedurally in Rust at runtime.
-
----
-
-## 5. System Dependencies
+### Dependencies
 
 - **Linux desktop running Wayland** (X11 is not supported).
 - **GPU with Vulkan** (Mesa RADV/ANV or vendor driver), or OpenGL (automatic `wgpu` GL fallback).
@@ -135,7 +71,23 @@ No access to the host filesystem or the user's home directory is granted.
 
 ---
 
-## 6. Usage, Server & Developer Tools
+### Build
+
+Build and install the Flatpak:
+
+```bash
+flatpak-builder --user --install --force-clean build-dir flatpak/io.github.nicobm.OpenSpadesRs.yml
+flatpak run io.github.nicobm.OpenSpadesRs
+```
+
+Or build and run natively with Cargo:
+
+```bash
+cargo build --release -p openspades
+cargo run --release -p openspades
+```
+
+## Usage
 
 ### Native Developer Tools (`osp-tools`)
 
@@ -180,7 +132,7 @@ cargo run -p osp-tools --bin build-native -- --no-tests
 
 ---
 
-## 7. Controls
+### Controls
 
 Default bindings (configurable in the settings file):
 
@@ -206,7 +158,7 @@ Default bindings (configurable in the settings file):
 
 ---
 
-## 8. Configuration and Data Directories
+### Configuration and Data Directories
 
 The Flatpak keeps user data inside the sandbox:
 
@@ -223,7 +175,58 @@ flatpak uninstall --user io.github.nicobm.OpenSpadesRs
 
 ---
 
-## 9. Troubleshooting
+## Game Assets
+
+**No external game assets are required.** This repository does not include any maps, textures, models, sounds, fonts, or AngelScript files from the original OpenSpades. The voxel world (`GameMap::procedural()`), player models, UI font, and audio (`osp-audio::synth`) are all generated procedurally in Rust at runtime.
+
+---
+
+## Project Layout
+
+```text
+openspades-rs/
+├── Cargo.toml                         # Workspace manifest
+├── Cargo.lock                         # Pinned dependency lockfile
+├── AGENTS.md                          # Agent instructions and upstream references
+├── LICENSE.md                         # GPL-3.0 license
+├── NOTICE.md                          # Attribution and license summary
+├── docs/
+│   ├── HANDOVER_PROMPT.md             # Next-session handover and deferred work
+│   └── PIQUESERVER_ANALYSIS.md        # Protocol analysis notes
+├── flatpak/
+│   ├── io.github.nicobm.OpenSpadesRs.yml
+│   ├── io.github.nicobm.OpenSpadesRs.appdata.xml
+│   ├── openspades.desktop
+│   └── openspades.svg
+├── tools/                             # Pure-Rust native developer & test tools (osp-tools)
+│   ├── Cargo.toml
+│   └── src/bin/
+│       ├── build_native.rs            # Release/debug build + workspace tests
+│       ├── playtest.rs                # Windowed local bot match launcher
+│       ├── run_native.rs              # Launch native binary
+│       ├── server.rs                  # Launch standalone openspades-server
+│       └── test_workspace.rs          # fmt, clippy -D warnings, cargo test
+└── src/
+    ├── MAP.md                         # Port plan and status
+    ├── DECISIONS.md                   # Architecture decisions (ADRs)
+    ├── GLOSSARY.md                    # Domain terms
+    ├── RULES.md                       # Behavior rules for the port
+    ├── game/
+    │   ├── core/                      # osp-core: math, strings, bitmap, voxel, streams
+    │   ├── app/                       # openspades: entry point and game loop
+    │   ├── codec/                     # osp-codec: image/audio/model formats
+    │   ├── net/                       # osp-net: ENet-compatible transport + protocol
+    │   ├── enet/                      # osp-enet: pure-Rust ENet client and server
+    │   ├── render/                    # osp-render: wgpu device, renderer, shaders
+    │   ├── client/                    # osp-client: world, player, weapons, game modes
+    │   ├── audio/                     # osp-audio: procedural synth, device, playback
+    │   └── ui/                        # osp-ui: menus, console, HUD
+    └── server/                        # osp-server: authoritative server and bots
+```
+
+---
+
+## Troubleshooting
 
 - **Missing Flatpak runtime/SDK:** Install `org.gnome.Platform//51`, `org.gnome.Sdk//51`, and `org.freedesktop.Sdk.Extension.rust-stable` from Flathub before running `flatpak-builder`.
 - **No window under Wayland:** This port is Wayland-only; X11 sessions are not supported. Check `flatpak run io.github.nicobm.OpenSpadesRs --version` first.
@@ -231,17 +234,23 @@ flatpak uninstall --user io.github.nicobm.OpenSpadesRs
 
 ---
 
-## 10. License
+## Maintainers
 
-This port is free software under the **GNU General Public License v3.0** (`GPL-3.0`), because it is a derivative of both OpenSpades (`GPL-3.0-or-later`) and piqueserver (`GPL-3.0`). See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md).
+- [nicobm](https://github.com/nicobm)
 
-No assets or audio files from the original OpenSpades are included or redistributed.
-
----
-
-## 11. Credits and Acknowledgments
+## Thanks
 
 - **OpenSpades** — original C++ client by yvt and contributors (<https://github.com/yvt/openspades>, GPL-3.0-or-later).
 - **piqueserver** — Ace of Spades 0.75 server by the piqueserver contributors (<https://github.com/piqueserver/piqueserver>, GPL-3.0).
 - **Ace of Spades 0.75, pyspades, and pysnip** — Ben Aksoy, Mathias Kaerlev, and contributors.
 - **ENet** — reliable UDP protocol and range coder by Lee Salzman and contributors (<https://github.com/lsalzman/enet>, MIT).
+
+## Contributing
+
+Questions and bug reports are welcome in [GitHub Issues](https://github.com/nicobm/openspades-rs/issues). Pull requests are accepted; read [`AGENTS.md`](AGENTS.md) first, keep the game 100% Rust with no C/C++ or bundled assets, and make sure formatting, Clippy, and the workspace tests pass before opening one.
+
+## License
+
+This port is free software under the **GNU General Public License v3.0** (`GPL-3.0`), because it is a derivative of both OpenSpades (`GPL-3.0-or-later`) and piqueserver (`GPL-3.0`). Copyright © 2026 nicobm and contributors; derived from OpenSpades © 2013 yvt and contributors and piqueserver contributors. See [`LICENSE.md`](LICENSE.md) and [`NOTICE.md`](NOTICE.md).
+
+No assets or audio files from the original OpenSpades are included or redistributed.
