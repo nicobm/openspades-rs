@@ -1434,7 +1434,7 @@ impl Graphics {
         }
 
         let footer = if failed {
-            "ESC RETURN TO MENU"
+            "ENTER RETRY   ESC RETURN TO MENU"
         } else {
             "ESC CANCEL"
         };
@@ -1547,6 +1547,13 @@ impl Graphics {
         self.death_seconds = 0.0;
         self.release_cursor();
         Ok(())
+    }
+
+    /// Retries the last remote server address after a failed connection or
+    /// disconnect.
+    fn reconnect(&mut self) -> Result<(), String> {
+        let address = self.connect_input.clone();
+        self.connect_to(&address)
     }
 
     /// Pumps the connection while the loading screen is shown and enters the
@@ -2952,6 +2959,17 @@ impl ApplicationHandler for App {
                 {
                     if let Some(graphics) = self.graphics.as_mut() {
                         graphics.set_ui_mode(UiMode::Preferences);
+                    }
+                    return;
+                }
+
+                if screen == AppScreen::Loading {
+                    if matches!(event.logical_key, Key::Named(NamedKey::Enter))
+                        && let Some(graphics) = self.graphics.as_mut()
+                        && graphics.game.phase() == SessionPhase::Failed
+                        && let Err(err) = graphics.reconnect()
+                    {
+                        graphics.connect_error = Some(err);
                     }
                     return;
                 }
