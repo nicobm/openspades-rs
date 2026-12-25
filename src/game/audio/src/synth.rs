@@ -13,6 +13,9 @@ pub enum Sfx {
     SmgShot,
     ShotgunShot,
     Footstep,
+    FootstepAlt,
+    Jump,
+    Land,
     BlockPlace,
     BlockDestroy,
     UiClick,
@@ -20,14 +23,29 @@ pub enum Sfx {
     Headshot,
     Explosion,
     Reload,
+    ReloadStart,
+    ReloadDone,
+    DryFire,
+    ToolSwitch,
+    GrenadePin,
+    GrenadeThrow,
+    GrenadeBounce,
+    WaterSplash,
+    SpadeSwing,
+    SpadeHit,
+    BuildError,
+    Restock,
 }
 
 impl Sfx {
-    pub const ALL: [Sfx; 11] = [
+    pub const ALL: [Sfx; 26] = [
         Sfx::RifleShot,
         Sfx::SmgShot,
         Sfx::ShotgunShot,
         Sfx::Footstep,
+        Sfx::FootstepAlt,
+        Sfx::Jump,
+        Sfx::Land,
         Sfx::BlockPlace,
         Sfx::BlockDestroy,
         Sfx::UiClick,
@@ -35,6 +53,18 @@ impl Sfx {
         Sfx::Headshot,
         Sfx::Explosion,
         Sfx::Reload,
+        Sfx::ReloadStart,
+        Sfx::ReloadDone,
+        Sfx::DryFire,
+        Sfx::ToolSwitch,
+        Sfx::GrenadePin,
+        Sfx::GrenadeThrow,
+        Sfx::GrenadeBounce,
+        Sfx::WaterSplash,
+        Sfx::SpadeSwing,
+        Sfx::SpadeHit,
+        Sfx::BuildError,
+        Sfx::Restock,
     ];
 }
 
@@ -129,7 +159,10 @@ pub fn generate(sfx: Sfx, sample_rate: u32) -> SampleBuffer {
         Sfx::RifleShot => gunshot(sample_rate, 0.20, 42.0, 0.35, 120.0, 18.0, 0.55),
         Sfx::SmgShot => gunshot(sample_rate, 0.13, 55.0, 0.55, 150.0, 26.0, 0.35),
         Sfx::ShotgunShot => gunshot(sample_rate, 0.32, 22.0, 0.18, 85.0, 12.0, 0.75),
-        Sfx::Footstep => footstep(sample_rate, 0.09, 0.08, 45.0),
+        Sfx::Footstep => footstep(sample_rate, 0.09, 0.08, 45.0, 0x1234_5678),
+        Sfx::FootstepAlt => footstep(sample_rate, 0.085, 0.11, 50.0, 0x9E37_79B9),
+        Sfx::Jump => whoosh(sample_rate, 0.11, 0.06, 0.28, 120.0, 240.0, 0xA1B2_C3D4),
+        Sfx::Land => impact(sample_rate, 0.13, 0.12, 95.0, 28.0),
         Sfx::BlockPlace => impact(sample_rate, 0.07, 0.5, 700.0, 38.0),
         Sfx::BlockDestroy => impact(sample_rate, 0.14, 0.2, 300.0, 26.0),
         Sfx::UiClick => tone(sample_rate, 0.035, 1400.0, 55.0, 0.35),
@@ -137,6 +170,18 @@ pub fn generate(sfx: Sfx, sample_rate: u32) -> SampleBuffer {
         Sfx::Headshot => bell(sample_rate, 0.18, 1800.0, 900.0, 18.0),
         Sfx::Explosion => explosion(sample_rate, 0.65),
         Sfx::Reload => reload(sample_rate),
+        Sfx::ReloadStart => impact(sample_rate, 0.05, 0.85, 920.0, 68.0),
+        Sfx::ReloadDone => reload_done(sample_rate),
+        Sfx::DryFire => tone(sample_rate, 0.03, 2100.0, 95.0, 0.5),
+        Sfx::ToolSwitch => double_click(sample_rate, 0.025, 0.025, 780.0, 1120.0),
+        Sfx::GrenadePin => bell(sample_rate, 0.11, 2400.0, 3150.0, 32.0),
+        Sfx::GrenadeThrow => whoosh(sample_rate, 0.14, 0.08, 0.35, 260.0, 620.0, 0x55AA_33CC),
+        Sfx::GrenadeBounce => impact(sample_rate, 0.08, 0.22, 180.0, 42.0),
+        Sfx::WaterSplash => splash(sample_rate, 0.32),
+        Sfx::SpadeSwing => whoosh(sample_rate, 0.12, 0.12, 0.42, 300.0, 140.0, 0x7766_5544),
+        Sfx::SpadeHit => spade_hit(sample_rate),
+        Sfx::BuildError => double_tone(sample_rate, 0.055, 0.02, 260.0, 190.0),
+        Sfx::Restock => double_tone(sample_rate, 0.065, 0.02, 660.0, 990.0),
     };
     fade_out(&mut samples, 0.005, sample_rate);
     normalize(&mut samples, 0.85);
@@ -175,10 +220,10 @@ fn gunshot(
     out
 }
 
-fn footstep(sample_rate: u32, duration: f32, cutoff: f32, decay: f32) -> Vec<f32> {
+fn footstep(sample_rate: u32, duration: f32, cutoff: f32, decay: f32, seed: u32) -> Vec<f32> {
     let count = (duration * sample_rate as f32) as usize;
     let mut out = Vec::with_capacity(count);
-    let mut noise = Noise::new(0x1234_5678);
+    let mut noise = Noise::new(seed);
     let mut low = LowPass::new(cutoff);
     let mut high_state = 0.0f32;
     for i in 0..count {
@@ -252,6 +297,85 @@ fn reload(sample_rate: u32) -> Vec<f32> {
     out
 }
 
+fn reload_done(sample_rate: u32) -> Vec<f32> {
+    // Magazine latch followed by a crisp slide rack.
+    let mut out = impact(sample_rate, 0.04, 0.75, 620.0, 65.0);
+    let gap = (0.045 * sample_rate as f32) as usize;
+    out.extend(std::iter::repeat_n(0.0, gap));
+    out.extend(impact(sample_rate, 0.06, 0.9, 1080.0, 52.0));
+    out
+}
+
+fn whoosh(
+    sample_rate: u32,
+    duration: f32,
+    cutoff_start: f32,
+    cutoff_end: f32,
+    hz_start: f32,
+    hz_end: f32,
+    seed: u32,
+) -> Vec<f32> {
+    let count = (duration * sample_rate as f32) as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut noise = Noise::new(seed);
+    let mut lp = LowPass::new(cutoff_start);
+    let mut phase = 0.0f32;
+    for i in 0..count {
+        let p = i as f32 / count.max(1) as f32;
+        lp.coefficient = (cutoff_start + (cutoff_end - cutoff_start) * p).clamp(0.01, 1.0);
+        let env = (std::f32::consts::PI * p).sin();
+        let hz = hz_start + (hz_end - hz_start) * p;
+        phase += std::f32::consts::TAU * hz / sample_rate as f32;
+        let air = lp.process(noise.next()) * 0.85;
+        let body = phase.sin() * 0.25;
+        out.push((air + body) * env);
+    }
+    out
+}
+
+fn splash(sample_rate: u32, duration: f32) -> Vec<f32> {
+    let count = (duration * sample_rate as f32) as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut noise = Noise::new(0x0A7E_F00D);
+    let mut low = LowPass::new(0.28);
+    let mut mid = LowPass::new(0.04);
+    for i in 0..count {
+        let t = i as f32 / sample_rate as f32;
+        let p = i as f32 / count.max(1) as f32;
+        let raw = noise.next();
+        low.coefficient = (0.35 - 0.26 * p).clamp(0.05, 0.4);
+        let spray = low.process(raw) - mid.process(raw);
+        let bubble = (std::f32::consts::TAU * (180.0 + 120.0 * (t * 22.0).sin()) * t).sin() * 0.12;
+        let env = (1.0 - p).powf(1.6) * (t * 90.0).min(1.0);
+        out.push((spray + bubble) * env);
+    }
+    out
+}
+
+fn spade_hit(sample_rate: u32) -> Vec<f32> {
+    let mut out = impact(sample_rate, 0.11, 0.28, 240.0, 32.0);
+    for (i, sample) in out.iter_mut().enumerate() {
+        let t = i as f32 / sample_rate as f32;
+        let ping = (std::f32::consts::TAU * 1320.0 * t).sin() * (-t * 48.0).exp() * 0.22;
+        *sample += ping;
+    }
+    out
+}
+
+fn double_click(sample_rate: u32, dur_a: f32, dur_b: f32, hz_a: f32, hz_b: f32) -> Vec<f32> {
+    let mut out = tone(sample_rate, dur_a, hz_a, 95.0, 0.45);
+    out.extend(std::iter::repeat_n(0.0, (0.02 * sample_rate as f32) as usize));
+    out.extend(tone(sample_rate, dur_b, hz_b, 85.0, 0.45));
+    out
+}
+
+fn double_tone(sample_rate: u32, note_dur: f32, gap_dur: f32, hz_a: f32, hz_b: f32) -> Vec<f32> {
+    let mut out = tone(sample_rate, note_dur, hz_a, 24.0, 0.45);
+    out.extend(std::iter::repeat_n(0.0, (gap_dur * sample_rate as f32) as usize));
+    out.extend(tone(sample_rate, note_dur * 1.25, hz_b, 20.0, 0.45));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +422,15 @@ mod tests {
         let shotgun = generate(Sfx::ShotgunShot, DEFAULT_SAMPLE_RATE);
         assert!(rifle.duration_seconds() < shotgun.duration_seconds());
         assert!(smg.duration_seconds() < rifle.duration_seconds());
+    }
+
+    #[test]
+    fn footsteps_and_reload_stages_are_distinct() {
+        let step_a = generate(Sfx::Footstep, DEFAULT_SAMPLE_RATE);
+        let step_b = generate(Sfx::FootstepAlt, DEFAULT_SAMPLE_RATE);
+        assert_ne!(step_a.samples, step_b.samples);
+        let start = generate(Sfx::ReloadStart, DEFAULT_SAMPLE_RATE);
+        let done = generate(Sfx::ReloadDone, DEFAULT_SAMPLE_RATE);
+        assert_ne!(start.samples, done.samples);
     }
 }

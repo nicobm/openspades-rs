@@ -389,12 +389,21 @@ impl AudioQueue {
 
 impl WorldListener for AudioQueue {
     fn player_made_footstep(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::Footstep), Some(player_id), None);
+        let sfx = if self.events.lock().unwrap().len() % 2 == 0 {
+            Sfx::Footstep
+        } else {
+            Sfx::FootstepAlt
+        };
+        self.push(SoundKind::Sfx(sfx), Some(player_id), None);
+    }
+
+    fn player_jumped(&mut self, player_id: i32) {
+        self.push(SoundKind::Sfx(Sfx::Jump), Some(player_id), None);
     }
 
     fn player_landed(&mut self, player_id: i32, hurt: bool) {
         self.push(
-            SoundKind::Sfx(if hurt { Sfx::Hit } else { Sfx::Footstep }),
+            SoundKind::Sfx(if hurt { Sfx::Hit } else { Sfx::Land }),
             Some(player_id),
             None,
         );
@@ -406,19 +415,23 @@ impl WorldListener for AudioQueue {
     }
 
     fn player_dry_fired_weapon(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::UiClick), Some(player_id), None);
+        self.push(SoundKind::Sfx(Sfx::DryFire), Some(player_id), None);
     }
 
     fn player_reloading_weapon(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::Reload), Some(player_id), None);
+        self.push(SoundKind::Sfx(Sfx::ReloadStart), Some(player_id), None);
     }
 
     fn player_reloaded_weapon(&mut self, player_id: i32) {
-        self.push(SoundKind::Sfx(Sfx::Reload), Some(player_id), None);
+        self.push(SoundKind::Sfx(Sfx::ReloadDone), Some(player_id), None);
+    }
+
+    fn player_changed_tool(&mut self, player_id: i32) {
+        self.push(SoundKind::Sfx(Sfx::ToolSwitch), Some(player_id), None);
     }
 
     fn player_threw_grenade(&mut self, player_id: i32, grenade: Option<&Grenade>) {
-        self.push(SoundKind::Sfx(Sfx::UiClick), Some(player_id), None);
+        self.push(SoundKind::Sfx(Sfx::GrenadeThrow), Some(player_id), None);
         // The remote client predicts the throw; the app forwards the exact
         // grenade to the server. The local match already owns it.
         if let Some(grenade) = grenade {
@@ -426,11 +439,43 @@ impl WorldListener for AudioQueue {
         }
     }
 
+    fn player_missed_spade(&mut self, player_id: i32) {
+        self.push(SoundKind::Sfx(Sfx::SpadeSwing), Some(player_id), None);
+    }
+
+    fn player_restocked(&mut self, player_id: i32) {
+        self.push(SoundKind::Sfx(Sfx::Restock), Some(player_id), None);
+    }
+
+    fn local_player_pulled_grenade_pin(&mut self) {
+        self.push(SoundKind::Sfx(Sfx::GrenadePin), None, None);
+    }
+
     fn local_player_block_action(&mut self, position: IntVector3, action: BlockActionType) {
+        if action == BlockActionType::Create {
+            self.push(
+                SoundKind::Sfx(Sfx::BlockPlace),
+                Some(self.local_player_id),
+                Some(Vector3::make(
+                    position.x as f32 + 0.5,
+                    position.y as f32 + 0.5,
+                    position.z as f32 + 0.5,
+                )),
+            );
+        }
         self.push_effect(EffectSpawn::BlockAction { position, action });
     }
 
     fn local_player_created_line_block(&mut self, start: IntVector3, end: IntVector3) {
+        self.push(
+            SoundKind::Sfx(Sfx::BlockPlace),
+            Some(self.local_player_id),
+            Some(Vector3::make(
+                end.x as f32 + 0.5,
+                end.y as f32 + 0.5,
+                end.z as f32 + 0.5,
+            )),
+        );
         self.push_effect(EffectSpawn::BlockLine { start, end });
     }
 
@@ -442,7 +487,7 @@ impl WorldListener for AudioQueue {
         normal: IntVector3,
     ) {
         self.push(
-            SoundKind::Sfx(Sfx::BlockDestroy),
+            SoundKind::Sfx(Sfx::SpadeHit),
             Some(player_id),
             Some(hit_pos),
         );
@@ -480,6 +525,22 @@ impl WorldListener for AudioQueue {
         });
     }
 
+    fn grenade_bounced(&mut self, grenade: &osp_client::Grenade) {
+        self.push(
+            SoundKind::Sfx(Sfx::GrenadeBounce),
+            None,
+            Some(grenade.position()),
+        );
+    }
+
+    fn grenade_dropped_into_water(&mut self, grenade: &osp_client::Grenade) {
+        self.push(
+            SoundKind::Sfx(Sfx::WaterSplash),
+            None,
+            Some(grenade.position()),
+        );
+    }
+
     fn blocks_fell(&mut self, blocks: Vec<IntVector3>) {
         if !blocks.is_empty() {
             self.push_effect(EffectSpawn::FallingBlocks { blocks });
@@ -493,9 +554,16 @@ impl WorldListener for AudioQueue {
         _hit_pos: Vector3,
         by_player_id: i32,
     ) {
-        // The local player landed a shot on someone else: show a hit marker and
-        // report the client-detected hit to a remote server.
+        // The local player landed a shot on someone else: show a hit marker,
+        // play a distinct confirmation sound, and report the client-detected
+        // hit to a remote server.
         if by_player_id == self.local_player_id && hurt_player_id != self.local_player_id {
+            let sfx = if hit_type == HitType::Head {
+                Sfx::Headshot
+            } else {
+                Sfx::Hit
+            };
+            self.push(SoundKind::Sfx(sfx), None, None);
             self.feedback.lock().unwrap().hit_marker = true;
             self.push_effect(EffectSpawn::HitPlayer {
                 target: hurt_player_id.clamp(0, u8::MAX as i32) as u8,
@@ -528,7 +596,7 @@ impl WorldListener for AudioQueue {
     }
 
     fn local_player_build_error(&mut self, _reason: BuildFailureReason) {
-        self.push(SoundKind::Sfx(Sfx::UiClick), None, None);
+        self.push(SoundKind::Sfx(Sfx::BuildError), None, None);
     }
 }
 
