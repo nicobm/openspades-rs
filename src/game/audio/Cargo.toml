@@ -7,9 +7,10 @@ description = "Procedural audio for the OpenSpades Rust port (no sample assets)"
 license = "GPL-3.0-only"
 
 [dependencies]
-cpal = { version = "0.18", optional = true }
+oxisound-core = { version = "0.2.1", optional = true }
+oxisound-pulse = { version = "0.2.1", optional = true }
 osp-core = { path = "../core" }
 
 [features]
 default = ["playback"]
-playback = ["dep:cpal"]
+playback = ["dep:oxisound-core", "dep:oxisound-pulse"]

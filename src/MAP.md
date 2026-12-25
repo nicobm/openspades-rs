@@ -128,7 +128,7 @@ The original's 68 AngelScript files (~13.7k lines) are rewritten in Rust; none a
 | Unit | Crate | Status | Notes |
 |---|---|---|---|
 | Procedural synthesis | `osp-audio::synth` | done | gunshots, footsteps, UI, impacts, explosion, reload |
-| Audio device | `osp-audio::device` | done | `cpal`, ALSA/Pulse, graceful fallback |
+| Audio device | `osp-audio::device` | done | `oxisound-pulse`, PulseAudio/PipeWire (zero C deps), graceful fallback |
 | Mixer / pan / resampling | `osp-audio::mixer` | done | stereo voices, equal-power pan, linear resampling |
 | Positional playback | `osp-audio::spatial` | done | distance, equal-power pan, event positions |
 

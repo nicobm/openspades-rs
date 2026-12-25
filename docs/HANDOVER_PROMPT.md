@@ -55,7 +55,7 @@ local CTF match against bots. `Esc` returns to the menu.
   NetClient orchestration.
 - `src/game/enet` — pure-Rust ENet: wire codec, range coder, client state
   machine.
-- `src/game/audio` — procedural synth, mixer, spatialization, cpal output.
+- `src/game/audio` — procedural synth, mixer, spatialization, pure-Rust `oxisound-pulse` output (PulseAudio/PipeWire).
 - `src/game/render` — wgpu 31: terrain chunks, models/viewmodel, effects,
   sky, water, HUD overlay, headless render.
 - `src/game/ui` — code-defined bitmap font, views, HUD, menu, console, chat,

@@ -1,22 +1,35 @@
-//! cpal output backend.
+//! Pure-Rust PulseAudio/PipeWire output backend via `oxisound-pulse`.
 //!
-//! Opens the default output device and pulls stereo frames from the software
-//! [`Mixer`]. The backend is behind the `playback` feature so headless/CI
-//! builds can disable it; on Linux it needs ALSA headers at build time (the
-//! GNOME Flatpak SDK provides them).
+//! Talks the native PulseAudio IPC protocol directly over the Unix socket
+//! (`$XDG_RUNTIME_DIR/pulse/native`), which works with both PulseAudio and
+//! PipeWire (`pipewire-pulse`) and fits Flatpak's `--socket=pulseaudio`
+//! sandbox grant. No C libraries (`libpulse`, `alsa-lib`, `*-sys`) are
+//! compiled or linked.
+//!
+//! The backend is behind the `playback` feature so headless/CI builds can
+//! disable it when needed.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use oxisound_core::{OutputStream, OxiSoundError, StreamConfig};
+use oxisound_pulse::{PulseDevice, PulseDeviceRole, PulseOutputStream};
 
 use crate::mixer::Mixer;
-use crate::synth::{generate, SampleBuffer, Sfx};
+use crate::synth::{SampleBuffer, Sfx, generate};
+
+/// Stereo frames rendered and pushed per audio pump tick (~10.7 ms at 48 kHz).
+const CHUNK_FRAMES: usize = 512;
+
+/// Back-off used when the PulseAudio ring buffer is temporarily full.
+const OVERRUN_SLEEP: Duration = Duration::from_millis(2);
 
 pub struct AudioEngine {
-    /// Kept alive for as long as the engine exists; dropping it stops audio.
-    _stream: cpal::Stream,
+    stop: Arc<AtomicBool>,
+    pump: Option<JoinHandle<()>>,
     mixer: Arc<Mutex<Mixer>>,
     sample_rate: u32,
     bank: HashMap<Sfx, Arc<SampleBuffer>>,
@@ -24,32 +37,27 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Result<Self, String> {
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| "no default audio output device".to_owned())?;
-        let supported = device
-            .default_output_config()
-            .map_err(|e| format!("no default output config: {e}"))?;
+        let device = PulseDevice::open_default(PulseDeviceRole::Sink, "openspades")
+            .map_err(|e| format!("could not connect to PulseAudio/PipeWire: {e}"))?;
+        let config = StreamConfig::stereo_48k();
+        let sample_rate = config.sample_rate;
+        let stream = device
+            .open_output_concrete(config)
+            .map_err(|e| format!("could not open PulseAudio output stream: {e}"))?;
 
-        let sample_rate = supported.sample_rate();
-        let format = supported.sample_format();
-        let config: StreamConfig = supported.into();
         let mixer = Arc::new(Mutex::new(Mixer::new(sample_rate)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let pump_mixer = mixer.clone();
+        let pump_stop = stop.clone();
 
-        let stream = match format {
-            SampleFormat::F32 => build_stream::<f32>(&device, config, mixer.clone())?,
-            SampleFormat::I16 => build_stream::<i16>(&device, config, mixer.clone())?,
-            other => {
-                return Err(format!("unsupported audio sample format: {other:?}"));
-            }
-        };
-        stream
-            .play()
-            .map_err(|e| format!("could not start audio stream: {e}"))?;
+        let pump = std::thread::Builder::new()
+            .name("openspades-audio".to_owned())
+            .spawn(move || run_pump(stream, pump_mixer, pump_stop, sample_rate))
+            .map_err(|e| format!("could not spawn audio thread: {e}"))?;
 
         Ok(Self {
-            _stream: stream,
+            stop,
+            pump: Some(pump),
             mixer,
             sample_rate,
             bank: HashMap::new(),
@@ -76,50 +84,60 @@ impl AudioEngine {
     }
 }
 
-fn build_stream<T>(
-    device: &cpal::Device,
-    config: StreamConfig,
-    mixer: Arc<Mutex<Mixer>>,
-) -> Result<cpal::Stream, String>
-where
-    T: SizedSample + FromSample<f32> + Send + 'static,
-{
-    let channels = config.channels as usize;
-    let mut left = vec![0.0f32; 1024];
-    let mut right = vec![0.0f32; 1024];
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(pump) = self.pump.take() {
+            let _ = pump.join();
+        }
+    }
+}
 
-    device
-        .build_output_stream(
-            config,
-            move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
-                if channels == 0 {
+fn run_pump(
+    mut stream: PulseOutputStream,
+    mixer: Arc<Mutex<Mixer>>,
+    stop: Arc<AtomicBool>,
+    sample_rate: u32,
+) {
+    let chunk_duration = Duration::from_secs_f64(CHUNK_FRAMES as f64 / sample_rate.max(1) as f64);
+    let mut left = vec![0.0f32; CHUNK_FRAMES];
+    let mut right = vec![0.0f32; CHUNK_FRAMES];
+    let mut interleaved = vec![0.0f32; CHUNK_FRAMES * 2];
+    let mut next_tick = Instant::now();
+
+    while !stop.load(Ordering::Relaxed) {
+        mixer.lock().unwrap().render(&mut left, &mut right);
+        for i in 0..CHUNK_FRAMES {
+            interleaved[i * 2] = left[i];
+            interleaved[i * 2 + 1] = right[i];
+        }
+
+        let mut written = false;
+        while !stop.load(Ordering::Relaxed) {
+            match stream.write(&interleaved) {
+                Ok(()) => {
+                    written = true;
+                    break;
+                }
+                Err(OxiSoundError::Overrun(_)) => {
+                    std::thread::sleep(OVERRUN_SLEEP);
+                }
+                Err(err) => {
+                    eprintln!("audio stream error: {err}");
                     return;
                 }
-                let frames = data.len() / channels;
-                if left.len() < frames {
-                    left.resize(frames, 0.0);
-                    right.resize(frames, 0.0);
-                }
-                mixer
-                    .lock()
-                    .unwrap()
-                    .render(&mut left[..frames], &mut right[..frames]);
+            }
+        }
+        if !written {
+            break;
+        }
 
-                for (frame, chunk) in data.chunks_mut(channels).enumerate() {
-                    let l = left[frame];
-                    let r = right[frame];
-                    for (channel, sample) in chunk.iter_mut().enumerate() {
-                        let value = match channel {
-                            0 => l,
-                            1 => r,
-                            _ => (l + r) * 0.5,
-                        };
-                        *sample = T::from_sample(value);
-                    }
-                }
-            },
-            |err| eprintln!("audio stream error: {err}"),
-            None,
-        )
-        .map_err(|e| format!("could not build the audio stream: {e}"))
+        next_tick += chunk_duration;
+        let now = Instant::now();
+        if next_tick > now {
+            std::thread::sleep(next_tick - now);
+        } else {
+            next_tick = now;
+        }
+    }
 }

@@ -47,7 +47,7 @@ Basic controls: `WASD` move, `Space` jump, mouse attack/aim, `1`–`4` tools, `T
 - 100% safe Rust (Edition 2024, `#![forbid(unsafe_code)]` across workspace crates), including tools; no C/C++ or `*-sys` crates.
 - `winit` (Wayland-only) and `wgpu` (Vulkan primary, OpenGL fallback).
 - Pure-Rust ENet implementation and Ace of Spades 0.75 protocol.
-- Procedural audio (`cpal`), `flate2` pure-Rust backend, embedded WGSL shaders.
+- Procedural audio via pure-Rust `oxisound-pulse` (PulseAudio/PipeWire native protocol, zero C libraries), `flate2` pure-Rust backend, embedded WGSL shaders.
 
 ## Thanks
 
