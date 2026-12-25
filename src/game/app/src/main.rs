@@ -1608,9 +1608,81 @@ impl Graphics {
                     self.chat.push_system(message, now);
                 }
                 NetEvent::PlayerLeft { player_id } => {
+                    let name = self
+                        .game
+                        .client_world()
+                        .player_persistent(player_id as usize)
+                        .map(|persistent| persistent.name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| format!("PLAYER {player_id}"));
+                    let now = self.ui_elapsed;
+                    self.chat.push_system(format!("{name} left"), now);
+                }
+                NetEvent::IntelPickup { player_id } => {
+                    let name = self
+                        .game
+                        .client_world()
+                        .player_persistent(player_id as usize)
+                        .map(|persistent| persistent.name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| format!("PLAYER {player_id}"));
+                    let now = self.ui_elapsed;
+                    self.chat.push_system(format!("{name} took the intel"), now);
+                    if let Some(audio) = self.audio.as_mut() {
+                        audio.play(Sfx::Restock, 0.7, 0.0);
+                    }
+                }
+                NetEvent::IntelDrop { player_id } => {
+                    let name = self
+                        .game
+                        .client_world()
+                        .player_persistent(player_id as usize)
+                        .map(|persistent| persistent.name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| format!("PLAYER {player_id}"));
                     let now = self.ui_elapsed;
                     self.chat
-                        .push_system(format!("PLAYER {player_id} left"), now);
+                        .push_system(format!("{name} dropped the intel"), now);
+                }
+                NetEvent::IntelCapture { player_id, winning } => {
+                    let name = self
+                        .game
+                        .client_world()
+                        .player_persistent(player_id as usize)
+                        .map(|persistent| persistent.name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| format!("PLAYER {player_id}"));
+                    let message = if winning {
+                        format!("{name} captured the intel and won the round!")
+                    } else {
+                        format!("{name} captured the intel")
+                    };
+                    let now = self.ui_elapsed;
+                    self.chat.push_system(message, now);
+                    if let Some(audio) = self.audio.as_mut() {
+                        audio.play(Sfx::Restock, 0.9, 0.0);
+                    }
+                }
+                NetEvent::TerritoryCapture {
+                    territory_id,
+                    state,
+                    winning,
+                } => {
+                    let owner = match state {
+                        0 => team_label(TEAM_BLUE),
+                        1 => team_label(TEAM_GREEN),
+                        _ => "Neutral",
+                    };
+                    let message = if winning {
+                        format!("Territory {territory_id} captured by {owner} - round won!")
+                    } else {
+                        format!("Territory {territory_id} captured by {owner}")
+                    };
+                    let now = self.ui_elapsed;
+                    self.chat.push_system(message, now);
+                    if let Some(audio) = self.audio.as_mut() {
+                        audio.play(Sfx::Restock, 0.8, 0.0);
+                    }
                 }
                 NetEvent::MapLoaded | NetEvent::Disconnected { .. } => {}
             }

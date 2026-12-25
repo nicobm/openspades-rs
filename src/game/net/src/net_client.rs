@@ -69,6 +69,21 @@ pub enum NetEvent {
     PlayerLeft {
         player_id: u8,
     },
+    IntelPickup {
+        player_id: u8,
+    },
+    IntelDrop {
+        player_id: u8,
+    },
+    IntelCapture {
+        player_id: u8,
+        winning: bool,
+    },
+    TerritoryCapture {
+        territory_id: u8,
+        state: u8,
+        winning: bool,
+    },
     /// The map finished decoding and a `World` is now available.
     MapLoaded,
     Disconnected {
@@ -817,6 +832,33 @@ impl NetClient {
                     player_id: *player_id,
                 });
             }
+            ServerPacket::IntelPickup { player_id } => {
+                self.events.push(NetEvent::IntelPickup {
+                    player_id: *player_id,
+                });
+            }
+            ServerPacket::IntelDrop { player_id, .. } => {
+                self.events.push(NetEvent::IntelDrop {
+                    player_id: *player_id,
+                });
+            }
+            ServerPacket::IntelCapture { player_id, winning } => {
+                self.events.push(NetEvent::IntelCapture {
+                    player_id: *player_id,
+                    winning: *winning,
+                });
+            }
+            ServerPacket::TerritoryCapture {
+                territory_id,
+                state,
+                winning,
+            } => {
+                self.events.push(NetEvent::TerritoryCapture {
+                    territory_id: *territory_id,
+                    state: *state,
+                    winning: *winning,
+                });
+            }
             _ => {}
         }
 
@@ -1202,5 +1244,45 @@ mod tests {
         assert_eq!(client.map_size(), 1234);
         assert_eq!(client.last_player_input, 0);
         assert_eq!(client.last_weapon_input, 0);
+    }
+
+    #[test]
+    fn objective_packets_emit_net_events() {
+        let mut client = NetClient::new();
+        client.status = NetClientStatus::Connected;
+        client.world = Some(WorldSync::new(world()));
+
+        let mut pickup = PacketWriter::new(PacketType::IntelPickup);
+        pickup.u8(3);
+        client.handle_server_payload(&pickup.finish()).unwrap();
+
+        let mut drop = PacketWriter::new(PacketType::IntelDrop);
+        drop.u8(3).f32(10.0).f32(20.0).f32(30.0);
+        client.handle_server_payload(&drop.finish()).unwrap();
+
+        let mut capture = PacketWriter::new(PacketType::IntelCapture);
+        capture.u8(4).u8(1);
+        client.handle_server_payload(&capture.finish()).unwrap();
+
+        let mut territory = PacketWriter::new(PacketType::TerritoryCapture);
+        territory.u8(2).u8(1).u8(0);
+        client.handle_server_payload(&territory.finish()).unwrap();
+
+        assert_eq!(
+            client.take_events(),
+            vec![
+                NetEvent::IntelPickup { player_id: 3 },
+                NetEvent::IntelDrop { player_id: 3 },
+                NetEvent::IntelCapture {
+                    player_id: 4,
+                    winning: true,
+                },
+                NetEvent::TerritoryCapture {
+                    territory_id: 2,
+                    state: 0,
+                    winning: true,
+                },
+            ]
+        );
     }
 }

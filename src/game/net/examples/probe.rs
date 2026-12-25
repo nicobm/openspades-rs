@@ -98,6 +98,22 @@ fn main() -> ExitCode {
                 NetEvent::PlayerLeft { player_id } => {
                     println!("probe: player left id={player_id}")
                 }
+                NetEvent::IntelPickup { player_id } => {
+                    println!("probe: intel pickup player={player_id}")
+                }
+                NetEvent::IntelDrop { player_id } => {
+                    println!("probe: intel drop player={player_id}")
+                }
+                NetEvent::IntelCapture { player_id, winning } => {
+                    println!("probe: intel capture player={player_id} winning={winning}")
+                }
+                NetEvent::TerritoryCapture {
+                    territory_id,
+                    state,
+                    winning,
+                } => println!(
+                    "probe: territory capture id={territory_id} state={state} winning={winning}"
+                ),
                 NetEvent::MapLoaded => println!("probe: map decoded (MapLoaded)"),
                 NetEvent::Disconnected { reason } => {
                     println!("probe: disconnected: {reason}")
