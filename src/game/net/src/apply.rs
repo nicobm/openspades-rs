@@ -15,9 +15,15 @@ use osp_core::math::{IntVector3, Vector3};
 
 use crate::server::{ModeState, ServerPacket, StateData};
 
-/// One server snapshot interval at 60 Hz. Remote transforms are interpolated
-/// over this time after each `WorldUpdate` arrives.
+/// Default server snapshot interval (60 Hz) before adaptive samples arrive.
 const INTERPOLATION_INTERVAL: f32 = 1.0 / 60.0;
+/// Lower bound for the adaptive interpolation window (~120 Hz).
+const MIN_INTERPOLATION_INTERVAL: f32 = 1.0 / 120.0;
+/// Upper bound for the adaptive interpolation window (250 ms).
+const MAX_INTERPOLATION_INTERVAL: f32 = 0.25;
+/// Smoothing factor for the exponential moving average of snapshot spacing
+/// and jitter.
+const JITTER_EMA_ALPHA: f32 = 0.2;
 /// Movement larger than this between snapshots is a respawn/teleport and must
 /// snap instead of sliding across the map.
 const SNAP_DISTANCE: f32 = 10.0;
@@ -48,6 +54,10 @@ pub struct WorldSync {
     previous_fronts: Vec<Vector3>,
     /// Arrival time of the latest snapshot; `None` means "snap on next apply".
     snapshot_times: Vec<Option<Instant>>,
+    /// Smoothed snapshot inter-arrival interval per slot (seconds).
+    snapshot_intervals: Vec<f32>,
+    /// Smoothed inter-arrival jitter (`|dt - interval|`) per slot (seconds).
+    snapshot_jitter: Vec<f32>,
     pending_block_color: IntVector3,
 }
 
@@ -61,6 +71,8 @@ impl WorldSync {
             previous_positions: vec![Vector3::zero(); slots],
             previous_fronts: vec![Vector3::zero(); slots],
             snapshot_times: vec![None; slots],
+            snapshot_intervals: vec![INTERPOLATION_INTERVAL; slots],
+            snapshot_jitter: vec![0.0; slots],
             pending_block_color: IntVector3::default(),
         }
     }
@@ -114,11 +126,25 @@ impl WorldSync {
                         continue;
                     }
 
+                    let previous_time = self.snapshot_times[index];
                     let jump = (entry.position - old_position).length();
-                    if had_previous && self.snapshot_times[index].is_some() && jump <= SNAP_DISTANCE
-                    {
+                    if had_previous && previous_time.is_some() && jump <= SNAP_DISTANCE {
                         self.previous_positions[index] = old_position;
                         self.previous_fronts[index] = old_front;
+                        if let Some(prev_at) = previous_time {
+                            let raw_dt = now.saturating_duration_since(prev_at).as_secs_f32();
+                            if raw_dt > 0.0 {
+                                let clamped_dt = raw_dt
+                                    .clamp(MIN_INTERPOLATION_INTERVAL, MAX_INTERPOLATION_INTERVAL);
+                                let mean = self.snapshot_intervals[index];
+                                let deviation = (clamped_dt - mean).abs();
+                                self.snapshot_intervals[index] =
+                                    mean + JITTER_EMA_ALPHA * (clamped_dt - mean);
+                                let jitter = self.snapshot_jitter[index];
+                                self.snapshot_jitter[index] =
+                                    jitter + JITTER_EMA_ALPHA * (deviation - jitter);
+                            }
+                        }
                     } else {
                         // No previous snapshot, or a respawn/teleport: show the
                         // new transform immediately instead of sliding there.
@@ -557,12 +583,25 @@ impl WorldSync {
         Ok(())
     }
 
+    /// Effective adaptive interpolation window for `player_id` in seconds.
+    ///
+    /// Tracks the smoothed inter-arrival interval of `WorldUpdate` snapshots
+    /// plus a smoothed jitter margin, clamped to
+    /// `[MIN_INTERPOLATION_INTERVAL, MAX_INTERPOLATION_INTERVAL]`.
+    pub fn interpolation_interval(&self, player_id: usize) -> f32 {
+        let Some(&mean) = self.snapshot_intervals.get(player_id) else {
+            return INTERPOLATION_INTERVAL;
+        };
+        let jitter = self.snapshot_jitter.get(player_id).copied().unwrap_or(0.0);
+        (mean + jitter).clamp(MIN_INTERPOLATION_INTERVAL, MAX_INTERPOLATION_INTERVAL)
+    }
+
     /// Transform to render for a remote player at `now`.
     ///
     /// Between two snapshots the position is interpolated linearly and the
-    /// front with a normalized lerp, over one 60 Hz interval. Returns `None`
-    /// for the local player (prediction is authoritative) and for slots with
-    /// no remote transform to show.
+    /// front with a normalized lerp, over the slot's adaptive jitter-buffer
+    /// window. Returns `None` for the local player (prediction is
+    /// authoritative) and for slots with no remote transform to show.
     pub fn interpolated_transform(
         &self,
         player_id: usize,
@@ -582,8 +621,9 @@ impl WorldSync {
         let previous_position = *self.previous_positions.get(player_id)?;
         let previous_front = *self.previous_fronts.get(player_id)?;
 
+        let interval = self.interpolation_interval(player_id);
         let elapsed = now.saturating_duration_since(at).as_secs_f32();
-        let alpha = (elapsed / INTERPOLATION_INTERVAL).clamp(0.0, 1.0);
+        let alpha = (elapsed / interval).clamp(0.0, 1.0);
         let position = previous_position + (current_position - previous_position) * alpha;
         let mut front = (previous_front + (current_front - previous_front) * alpha).normalize();
         if front.length() < 0.5 {
@@ -604,6 +644,12 @@ impl WorldSync {
         }
         if let Some(time) = self.snapshot_times.get_mut(index) {
             *time = None;
+        }
+        if let Some(interval) = self.snapshot_intervals.get_mut(index) {
+            *interval = INTERPOLATION_INTERVAL;
+        }
+        if let Some(jitter) = self.snapshot_jitter.get_mut(index) {
+            *jitter = 0.0;
         }
     }
 
@@ -915,5 +961,54 @@ mod tests {
         .unwrap();
         assert!(sync.interpolated_transform(0, now).is_none());
         assert!(sync.interpolated_transform(9, now).is_none());
+    }
+
+    #[test]
+    fn adaptive_interval_expands_for_slower_snapshots() {
+        use std::time::Duration;
+
+        let mut sync = sync_with_remote_player();
+        assert!((sync.interpolation_interval(1) - INTERPOLATION_INTERVAL).abs() < 1e-6);
+
+        let mut now = Instant::now();
+        for step in 0..8 {
+            let pos = Vector3::make(10.0 + step as f32, 0.0, 60.0);
+            sync.apply_at(snapshot(1, pos, Vector3::make(1.0, 0.0, 0.0)), now)
+                .unwrap();
+            now += Duration::from_millis(50);
+        }
+
+        let interval = sync.interpolation_interval(1);
+        assert!(
+            interval > INTERPOLATION_INTERVAL * 2.0,
+            "expected adaptive window to grow for 20 Hz updates, got {interval}"
+        );
+        assert!(
+            interval <= MAX_INTERPOLATION_INTERVAL,
+            "expected adaptive window to stay bounded, got {interval}"
+        );
+    }
+
+    #[test]
+    fn adaptive_interval_clamps_long_pauses_and_resets() {
+        use std::time::Duration;
+
+        let mut sync = sync_with_remote_player();
+        let t0 = Instant::now();
+        sync.apply_at(
+            snapshot(1, Vector3::make(10.0, 0.0, 60.0), Vector3::make(1.0, 0.0, 0.0)),
+            t0,
+        )
+        .unwrap();
+        let t1 = t0 + Duration::from_secs(30);
+        sync.apply_at(
+            snapshot(1, Vector3::make(11.0, 0.0, 60.0), Vector3::make(1.0, 0.0, 0.0)),
+            t1,
+        )
+        .unwrap();
+        assert!(sync.interpolation_interval(1) <= MAX_INTERPOLATION_INTERVAL);
+
+        sync.reset_interpolation(1);
+        assert!((sync.interpolation_interval(1) - INTERPOLATION_INTERVAL).abs() < 1e-6);
     }
 }
