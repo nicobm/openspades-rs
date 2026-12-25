@@ -48,8 +48,8 @@ use osp_render::models::{
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{
     BindAction, BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, DamageFeedback, Hud,
-    KeyBindings, Locale, Menu, MenuAction, MenuKey, Panel, Preferences, Rect, Scoreboard, UiText,
-    View,
+    KeyBindings, Locale, Menu, MenuAction, MenuKey, Panel, PreferenceCategory, PreferenceItem,
+    Preferences, Rect, Scoreboard, ServerEntry, ServerList, UiText, View,
 };
 
 use session::{GameSession, JoinOptions, SessionPhase};
@@ -82,6 +82,35 @@ const PLAYER_NAME: &str = "Player";
 
 const TEAM_BLUE: i32 = 0;
 const TEAM_GREEN: i32 = 1;
+
+/// Builds the default in-app preferences model including the live language
+/// selector (`en`/`es`).
+fn build_preferences(locale: Locale) -> Preferences {
+    let selected_lang = if locale == Locale::Spanish { 1 } else { 0 };
+    Preferences::new(vec![
+        PreferenceCategory::new("Game").with_item(PreferenceItem::choice(
+            "language",
+            "Language",
+            ["English", "Espanol"],
+            selected_lang,
+        )),
+    ])
+}
+
+/// Default local bookmarks shown in the Connect server browser.
+fn default_server_list() -> ServerList {
+    ServerList::from_entries(vec![
+        ServerEntry::new(
+            "aos://127.0.0.1:32887:0.75",
+            "Local Server (default)",
+            0,
+            32,
+            0,
+        )
+        .with_favorite(true),
+        ServerEntry::new("aos://127.0.0.1:32888:0.75", "Local Server (alt)", 0, 32, 0),
+    ])
+}
 
 /// Picks the built-in UI locale from standard POSIX environment variables.
 fn detect_locale() -> Locale {
@@ -733,6 +762,8 @@ struct Graphics {
     remote_listener_attached: bool,
     /// Address text shown by the Connect editor.
     connect_input: String,
+    /// Saved/local server bookmarks shown in the Connect browser.
+    server_list: ServerList,
     /// Validation error shown under the Connect editor.
     connect_error: Option<String>,
     /// Whether the app should connect right after startup (`--connect`).
@@ -853,6 +884,7 @@ impl Graphics {
             None => ("aos://127.0.0.1:32887:0.75".to_owned(), None),
         };
 
+        let locale = detect_locale();
         let mut graphics = Self {
             window,
             gpu,
@@ -869,6 +901,7 @@ impl Graphics {
             render_map_generation: 0,
             remote_listener_attached: false,
             connect_input,
+            server_list: default_server_list(),
             connect_error: None,
             pending_connect,
             camera: Camera::default(),
@@ -882,8 +915,8 @@ impl Graphics {
             death_seconds: 0.0,
             console: Console::new(),
             chat: ChatLog::new(),
-            preferences: Preferences::default(),
-            locale: detect_locale(),
+            preferences: build_preferences(locale),
+            locale,
             screen: AppScreen::Menu,
             menu: Menu::startup(),
             menu_panel: Panel::new(Color::rgba(6, 10, 16, 215))
@@ -1175,6 +1208,7 @@ impl Graphics {
                     bitmap,
                     self.hud.font,
                     &self.connect_input,
+                    &self.server_list,
                     self.connect_error.as_deref(),
                     self.ui_elapsed,
                 );
@@ -1283,17 +1317,18 @@ impl Graphics {
         }
     }
 
-    /// Paints the Connect address editor over the menu.
+    /// Paints the Connect address editor and local server browser over the menu.
     fn draw_connect_editor(
         bitmap: &mut Bitmap,
         font: BitmapFont,
         input: &str,
+        servers: &ServerList,
         error: Option<&str>,
         elapsed: f32,
     ) {
         let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
         let panel_width = (width - 80).clamp(360, 640);
-        let panel_height = 190;
+        let panel_height = 250;
         let rect = Rect::new(
             (width - panel_width) / 2,
             (height - panel_height) / 2,
@@ -1316,35 +1351,48 @@ impl Graphics {
         font.draw_text(
             bitmap,
             x,
-            rect.y + 46,
+            rect.y + 44,
             "AOS ADDRESS:",
             Color::rgba(160, 168, 176, 230),
         );
         let caret = if elapsed % 1.0 < 0.5 { "_" } else { " " };
         let address = format!("{input}{caret}");
-        font.draw_text(bitmap, x, rect.y + 64, &address, Color::WHITE);
+        font.draw_text(bitmap, x, rect.y + 62, &address, Color::WHITE);
 
         if let Some(error) = error {
             font.draw_text(
                 bitmap,
                 x,
-                rect.y + 98,
+                rect.y + 88,
                 &error.to_uppercase(),
                 Color::rgb(235, 110, 100),
             );
         }
+
         font.draw_text(
             bitmap,
             x,
-            rect.y + 126,
-            "EXAMPLE aos://127.0.0.1:32887:0.75",
-            Color::rgba(140, 150, 160, 220),
+            rect.y + 114,
+            "SERVERS:",
+            Color::rgba(160, 168, 176, 230),
         );
+        for (index, entry) in servers.entries().iter().take(4).enumerate() {
+            let selected = index == servers.selected_index();
+            let marker = if selected { ">" } else { " " };
+            let row = format!("{marker} {}  {}", entry.name, entry.address);
+            let color = if selected {
+                Color::rgb(250, 220, 120)
+            } else {
+                Color::rgba(200, 208, 216, 230)
+            };
+            font.draw_text(bitmap, x, rect.y + 134 + (index as i32) * 18, &row, color);
+        }
+
         font.draw_text(
             bitmap,
             x,
-            rect.y + 150,
-            "ENTER CONNECT   ESC CANCEL",
+            rect.y + 216,
+            "UP/DOWN SELECT   ENTER CONNECT   ESC CANCEL",
             Color::rgba(190, 200, 210, 235),
         );
     }
@@ -1848,6 +1896,22 @@ impl Graphics {
                 }
             }
             UiMode::Connect => match key {
+                Some(ConsoleKey::Up) => {
+                    if self.server_list.select_previous()
+                        && let Some(entry) = self.server_list.selected()
+                    {
+                        self.connect_input = entry.address.clone();
+                        self.connect_error = None;
+                    }
+                }
+                Some(ConsoleKey::Down) => {
+                    if self.server_list.select_next()
+                        && let Some(entry) = self.server_list.selected()
+                    {
+                        self.connect_input = entry.address.clone();
+                        self.connect_error = None;
+                    }
+                }
                 Some(ConsoleKey::Backspace) => {
                     self.connect_input.pop();
                     self.connect_error = None;
@@ -1868,13 +1932,19 @@ impl Graphics {
                     self.preferences.next_item();
                 }
                 Some(ConsoleKey::Left) => {
-                    self.preferences.decrement();
+                    if self.preferences.decrement() {
+                        self.sync_preferences();
+                    }
                 }
                 Some(ConsoleKey::Right) => {
-                    self.preferences.increment();
+                    if self.preferences.increment() {
+                        self.sync_preferences();
+                    }
                 }
                 Some(ConsoleKey::Enter) => {
-                    self.preferences.activate();
+                    if self.preferences.activate() {
+                        self.sync_preferences();
+                    }
                 }
                 Some(ConsoleKey::Tab) | Some(ConsoleKey::PageDown) => {
                     self.preferences.next_tab();
@@ -1884,6 +1954,28 @@ impl Graphics {
                 }
                 _ => {}
             },
+        }
+    }
+
+    /// Applies live preference changes (such as UI language) to the app.
+    fn sync_preferences(&mut self) {
+        if let Some(item) = self
+            .preferences
+            .categories()
+            .iter()
+            .flat_map(|cat| cat.items.iter())
+            .find(|item| item.key == "language")
+            && let Some((_, index)) = item.kind.value_enum()
+        {
+            let next = if index == 1 {
+                Locale::Spanish
+            } else {
+                Locale::English
+            };
+            if next != self.locale {
+                self.locale = next;
+                self.refresh_menu_labels();
+            }
         }
     }
 

@@ -121,7 +121,7 @@ The original's 68 AngelScript files (~13.7k lines) are rewritten in Rust; none a
 | Server list | `osp-ui::server_list` | done | data model |
 | HUD + chat + scoreboard | `osp-ui::hud` | done | crosshair, health, ammo, chat, scoreboard |
 | Console + chat + preferences | `osp-ui` | done | line editor, history, chat, preferences, server list |
-| Preferences / config views | `osp-ui` | open |
+| Preferences / config views | `osp-ui` | done | `SPConfig.cfg` in-memory serialization, `KeyBindings`, code-defined `Locale` (`en`/`es`) |
 
 ### Wave 6 — audio
 
