@@ -4,6 +4,8 @@
 //! emits the same `ServerPacket` values a real AoS server would send, so the
 //! client path (`WorldSync`) can be exercised end to end.
 
+#![forbid(unsafe_code)]
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -31,6 +33,7 @@ pub use rules::{DEFAULT_CTF_CAPTURE_LIMIT, DEFAULT_TC_CAPTURE_LIMIT, KillEvent, 
 mod local_match;
 pub use local_match::LocalMatch;
 
+pub mod cli;
 mod network;
 pub use network::{NetworkServer, ServerStatus};
 

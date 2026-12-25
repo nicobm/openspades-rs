@@ -8,6 +8,8 @@
 //! `--headless` renders one frame offscreen (no window) and writes a PNG, which
 //! is what CI and low-resource development machines use.
 
+#![forbid(unsafe_code)]
+
 mod session;
 
 use std::collections::HashSet;
@@ -149,6 +151,7 @@ fn print_help(program: &str) {
     println!("  --team blue|green        Team used for the next match (default blue)");
     println!("  --weapon rifle|smg|shotgun  Weapon used for the next match (default rifle)");
     println!("  --connect ADDRESS       Connect to an aos://HOST:PORT:0.75 server");
+    println!("  --server [OPTIONS]      Run the dedicated server (use --server --help for options)");
     println!();
     println!("Wayland only. WASD move, Space jump, Ctrl crouch, Shift sprint,");
     println!("V sneak, 1-4 tools, R reload, mouse look/fire, Esc menu.");
@@ -3026,6 +3029,11 @@ fn main() -> ExitCode {
         .first()
         .cloned()
         .unwrap_or_else(|| "openspades".to_owned());
+
+    if args.get(1).map(String::as_str) == Some("--server") {
+        let server_program = format!("{program} --server");
+        return osp_server::cli::run_from_args(&server_program, &args[2..]);
+    }
 
     if args
         .iter()

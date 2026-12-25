@@ -1,8 +1,8 @@
 //! Port of `Sources/Core/CpuID.*` (WTFPL in the original).
 //!
-//! Replaces the inline assembly/`<intrin.h>` implementation with Rust
-//! `std::arch` CPUID/XGETBV intrinsics. On non-x86 targets every feature is
-//! reported as unsupported, like the original's fallback class.
+//! Replaces the inline assembly/`<intrin.h>` implementation with safe Rust
+//! `std::arch` CPUID and `std::is_x86_feature_detected!`. On non-x86 targets
+//! every feature is reported as unsupported, like the original's fallback class.
 
 use std::string::String;
 
@@ -77,15 +77,9 @@ impl CpuId {
             feature_ecx = leaf1[2];
             feature_edx = leaf1[3];
 
-            // XSAVE/OSXSAVE: only trust XCR0 when the OS saves AVX state.
-            if feature_ecx & (1 << 28) != 0
-                && feature_ecx & (1 << 26) != 0
-                && feature_ecx & (1 << 27) != 0
-            {
-                let xcr0 = xgetbv0();
-                feature_xcr0_avx = (xcr0 & 6) == 6;
-                feature_xcr0_avx512 = (xcr0 & 0xe0) == 0xe0;
-            }
+            // Use std's OS-state-aware detection instead of unsafe XGETBV.
+            feature_xcr0_avx = std::is_x86_feature_detected!("avx");
+            feature_xcr0_avx512 = std::is_x86_feature_detected!("avx512f");
         }
 
         if cpuid(0x8000_0000)[0] >= 0x8000_0004 {
@@ -163,23 +157,6 @@ fn cpuid(leaf: u32) -> [u32; 4] {
 
     let result = __cpuid(leaf);
     [result.eax, result.ebx, result.ecx, result.edx]
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "xsave")]
-unsafe fn xgetbv0_xsave() -> u64 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::_xgetbv;
-    #[cfg(target_arch = "x86_64")]
-    use std::arch::x86_64::_xgetbv;
-    unsafe { _xgetbv(0) }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn xgetbv0() -> u32 {
-    // SAFETY: the caller checks OSXSAVE/XSAVE CPUID bits; XGETBV is available
-    // exactly when those bits are set.
-    unsafe { xgetbv0_xsave() as u32 }
 }
 
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]

@@ -5,6 +5,8 @@
 //! WAV/Opus for future free-culture sounds or user mods, but nothing is
 //! required for the game to have audio.
 
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "playback")]
 pub mod device;
 pub mod mixer;

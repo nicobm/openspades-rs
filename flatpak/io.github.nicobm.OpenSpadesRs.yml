@@ -16,6 +16,8 @@ finish-args:
   # Requires Flatpak 1.15.6 or newer; older versions ignore the grant.
   - --device=input
   - --share=network
+  # Intentionally no --filesystem grants: neither the client nor `--server`
+  # can read or write the host filesystem, limiting the impact of a network attack.
 
 cleanup:
   - /include

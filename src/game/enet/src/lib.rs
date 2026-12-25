@@ -8,6 +8,8 @@
 //! mirror-image server transport (handshake, per-peer reliable channels,
 //! acknowledgements, retransmission, fragmentation and disconnection).
 
+#![forbid(unsafe_code)]
+
 pub mod client;
 pub mod protocol;
 pub mod range;

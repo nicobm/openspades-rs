@@ -4,6 +4,8 @@
 //! pass by pass: terrain, water, models, sprites, shadows and post-processing.
 //! Shaders are WGSL; the original GLSL shaders are translated with `naga`.
 
+#![forbid(unsafe_code)]
+
 pub mod camera;
 pub mod device;
 pub mod effects;

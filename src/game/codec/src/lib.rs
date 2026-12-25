@@ -6,6 +6,8 @@
 //! pure-Rust crates, TGA and WAV are implemented here, and Opus uses the
 //! pure-Rust `opus-pure` codec.
 
+#![forbid(unsafe_code)]
+
 pub mod audio;
 pub mod image;
 #[cfg(feature = "opus")]

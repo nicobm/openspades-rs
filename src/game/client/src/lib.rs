@@ -9,6 +9,8 @@
 //! updated as pure simulation data. Rendering and audio are separate crates;
 //! the world only publishes events and dirty chunks for them.
 
+#![forbid(unsafe_code)]
+
 pub mod camera_mode;
 pub mod corpse;
 pub mod falling_block;

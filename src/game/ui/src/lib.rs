@@ -6,6 +6,8 @@
 //! bitmap to the window is the renderer's job; nothing here depends on wgpu or
 //! on files at run time.
 
+#![forbid(unsafe_code)]
+
 mod draw;
 
 pub mod chat;

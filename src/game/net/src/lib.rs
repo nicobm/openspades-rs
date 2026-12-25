@@ -4,6 +4,8 @@
 //! little-endian layout and CP437/UTF-8 string rules of the original. The ENet
 //! transport and the server→client dispatcher are ported on top of it.
 
+#![forbid(unsafe_code)]
+
 pub mod apply;
 pub mod client;
 pub mod encode;

@@ -27,15 +27,24 @@ flatpak-builder --user --install --force-clean build-dir flatpak/io.github.nicob
 
 ```bash
 cargo run --release -p openspades
-cargo run -p osp-server --bin openspades-server -- --port 32887 --bots 10 --mode ctf
+cargo run --release -p openspades -- --server
 cargo run --release -p openspades -- --connect aos://127.0.0.1:32887:0.75
 ```
+
+With Flatpak (sandboxed with no host filesystem access for both client and server):
+
+```bash
+flatpak run io.github.nicobm.OpenSpadesRs
+flatpak run io.github.nicobm.OpenSpadesRs --server
+```
+
+Pass `--server --help` to see server options (`--port`, `--bind`, `--bots`, `--mode`, `--map`). The standalone `openspades-server` binary is also available via `cargo run -p osp-server --bin openspades-server`.
 
 Basic controls: `WASD` move, `Space` jump, mouse attack/aim, `1`–`4` tools, `Tab` scoreboard. Use `--headless` to render a PNG without a window.
 
 ## Technologies
 
-- 100% Rust (Edition 2021), including tools; no C/C++ or `*-sys` crates.
+- 100% safe Rust (Edition 2024, `#![forbid(unsafe_code)]` across workspace crates), including tools; no C/C++ or `*-sys` crates.
 - `winit` (Wayland-only) and `wgpu` (Vulkan primary, OpenGL fallback).
 - Pure-Rust ENet implementation and Ace of Spades 0.75 protocol.
 - Procedural audio (`cpal`), `flate2` pure-Rust backend, embedded WGSL shaders.
