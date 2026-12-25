@@ -240,6 +240,77 @@ impl PreferenceKind {
 
     /// Replaces the contents of a [`PreferenceKind::String`] value.
     /// Returns `false` for every other variant.
+    /// Formats the value for a `key: value` config line.
+    pub fn config_value(&self) -> String {
+        match self {
+            Self::Bool { value } => if *value { "1" } else { "0" }.to_owned(),
+            Self::Int { value, .. } => value.to_string(),
+            Self::Float { value, .. } => format!("{value}"),
+            Self::String { value } => value.clone(),
+            Self::Enum { options, selected } => options
+                .get(*selected)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Parses and applies a `key: value` config string, clamping numbers into
+    /// range. Returns `false` when the value cannot be parsed for this type.
+    pub fn set_from_config_str(&mut self, raw: &str) -> bool {
+        let raw = raw.trim();
+        match self {
+            Self::Bool { value } => match raw.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => {
+                    *value = true;
+                    true
+                }
+                "0" | "false" | "no" | "off" => {
+                    *value = false;
+                    true
+                }
+                _ => false,
+            },
+            Self::Int {
+                value, min, max, ..
+            } => {
+                let Ok(parsed) = raw.parse::<i64>() else {
+                    return false;
+                };
+                *value = parsed.clamp(*min, *max);
+                true
+            }
+            Self::Float {
+                value, min, max, ..
+            } => {
+                let Ok(parsed) = raw.parse::<f32>() else {
+                    return false;
+                };
+                if !parsed.is_finite() {
+                    return false;
+                }
+                *value = parsed.clamp(*min, *max);
+                true
+            }
+            Self::String { value } => {
+                *value = raw.to_owned();
+                true
+            }
+            Self::Enum { options, selected } => {
+                if let Some(pos) = options.iter().position(|opt| opt.eq_ignore_ascii_case(raw)) {
+                    *selected = pos;
+                    return true;
+                }
+                if let Ok(index) = raw.parse::<usize>()
+                    && index < options.len()
+                {
+                    *selected = index;
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
     pub fn set_string(&mut self, text: impl Into<String>) -> bool {
         match self {
             Self::String { value } => {
@@ -519,6 +590,45 @@ impl Preferences {
             .get_mut(category_index)?
             .items
             .get_mut(item_index)
+    }
+
+    /// Serializes every preference in deterministic `SPConfig.cfg` style
+    /// (`key: value`), without touching the filesystem.
+    pub fn to_config_string(&self) -> String {
+        let mut out = String::new();
+        for category in &self.categories {
+            out.push_str(&format!("# {}\n", category.title));
+            for item in &category.items {
+                out.push_str(&format!("{}: {}\n", item.key, item.kind.config_value()));
+            }
+        }
+        out
+    }
+
+    /// Loads `key: value` lines (ignoring blanks and `#` comments) into
+    /// matching preference items. Returns how many items were updated.
+    pub fn load_config_string(&mut self, input: &str) -> usize {
+        let mut updated = 0;
+        for line in input.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = trimmed.split_once(':') else {
+                continue;
+            };
+            let key = key.trim();
+            if let Some(item) = self
+                .categories
+                .iter_mut()
+                .flat_map(|cat| cat.items.iter_mut())
+                .find(|item| item.key == key)
+                && item.kind.set_from_config_str(value)
+            {
+                updated += 1;
+            }
+        }
+        updated
     }
 
     /// Selects a tab by index and resets the item selection to its first row.

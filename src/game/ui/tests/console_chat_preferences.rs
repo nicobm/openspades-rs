@@ -481,3 +481,46 @@ fn server_list_selects_sorts_filters_and_removes() {
 
     assert_eq!(ServerEntry::new("x:1", "X", 2, 8, 10).player_text(), "2/8");
 }
+
+#[test]
+fn preferences_roundtrip_config_string() {
+    let source = Preferences::new(vec![
+        PreferenceCategory::new("Game")
+            .with_item(PreferenceItem::boolean("show_fps", "Show FPS", true))
+            .with_item(PreferenceItem::integer("fov", "FOV", 105, 45, 120, 5))
+            .with_item(PreferenceItem::number("sens", "Sens", 2.5, 0.1, 5.0, 0.1))
+            .with_item(PreferenceItem::text("name", "Name", "Spade"))
+            .with_item(PreferenceItem::choice("mode", "Mode", ["CTF", "TC"], 1)),
+    ]);
+
+    let config = source.to_config_string();
+    assert!(config.contains("show_fps: 1"));
+    assert!(config.contains("fov: 105"));
+    assert!(config.contains("mode: TC"));
+
+    let mut target = Preferences::new(vec![
+        PreferenceCategory::new("Game")
+            .with_item(PreferenceItem::boolean("show_fps", "Show FPS", false))
+            .with_item(PreferenceItem::integer("fov", "FOV", 90, 45, 120, 5))
+            .with_item(PreferenceItem::number("sens", "Sens", 1.0, 0.1, 5.0, 0.1))
+            .with_item(PreferenceItem::text("name", "Name", "Player"))
+            .with_item(PreferenceItem::choice("mode", "Mode", ["CTF", "TC"], 0)),
+    ]);
+
+    let updated = target.load_config_string(&config);
+    assert_eq!(updated, 5);
+    assert_eq!(target.to_config_string(), config);
+
+    // Out-of-range values clamp; unknown keys and comments are ignored.
+    let updated = target.load_config_string(
+        "# comment\n\
+         unknown_key: 123\n\
+         fov: 999\n\
+         show_fps: not-a-bool\n\
+         mode: ctf\n",
+    );
+    assert_eq!(updated, 2);
+    assert_eq!(target.items()[0].kind.value_bool(), Some(true));
+    assert_eq!(target.items()[1].kind.value_int(), Some(120));
+    assert_eq!(target.items()[4].kind.value_enum().map(|(_, i)| i), Some(0));
+}
