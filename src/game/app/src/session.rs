@@ -547,7 +547,12 @@ impl RemoteMatch {
                     self.error
                         .get_or_insert_with(|| format!("Disconnected: {reason}"));
                 }
-                NetEvent::MapLoaded => {}
+                NetEvent::MapLoaded => {
+                    // Reset map/join flags so even a single-tick map rotation
+                    // bumps `map_generation` and re-sends join.
+                    self.map_loaded = false;
+                    self.join_sent = false;
+                }
                 other => self.events.push(other),
             }
         }
@@ -565,6 +570,11 @@ impl RemoteMatch {
             }
         } else {
             self.connect_elapsed = 0.0;
+        }
+
+        if self.client.status() == NetClientStatus::ReceivingMap {
+            self.map_loaded = false;
+            self.join_sent = false;
         }
 
         if self.client.status() == NetClientStatus::Connected {

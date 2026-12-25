@@ -705,16 +705,26 @@ impl NetClient {
     // ------------------------------------------------------------------
 
     fn begin_map(&mut self, size: u32) {
+        self.world = None;
         self.map_loader = Some(GameMapLoader::new());
         self.map_size = size;
         self.map_received = 0;
         self.saved_packets.clear();
+        self.last_player_input = 0;
+        self.last_weapon_input = 0;
         self.status = NetClientStatus::ReceivingMap;
         self.status_string = "Loading snapshot".to_owned();
     }
 
     fn handle_map_packet(&mut self, data: &[u8]) -> CoreResult<()> {
         match data.first().copied() {
+            Some(18) => {
+                // Restart map download if the server rotates again mid-transfer.
+                let packet = server::decode(data, self.protocol, self.max_slots())?;
+                if let ServerPacket::MapStart { size } = packet {
+                    self.begin_map(size);
+                }
+            }
             Some(19) => {
                 // MapChunk: everything after the type byte is compressed data.
                 let bytes = &data[1..];
@@ -772,6 +782,11 @@ impl NetClient {
 
     fn handle_game_packet(&mut self, data: &[u8]) -> CoreResult<()> {
         let packet = server::decode(data, self.protocol, self.max_slots())?;
+        if let ServerPacket::MapStart { size } = packet {
+            // Mid-session map rotation: drop the old world and stream the new map.
+            self.begin_map(size);
+            return Ok(());
+        }
         self.apply_server_packet(packet)
     }
 
@@ -1166,5 +1181,26 @@ mod tests {
         let (major, minor, revision) = client_version();
         assert!(major < 100 && minor < 100 && revision < 100);
         assert!(CLIENT_VERSION_STRING.contains("OpenSpades-RS"));
+    }
+
+    #[test]
+    fn mid_session_map_start_restarts_map_download() {
+        let mut client = NetClient::new();
+        client.status = NetClientStatus::Connected;
+        client.world = Some(WorldSync::new(world()));
+        client.last_player_input = 0b0101;
+        client.last_weapon_input = 0b0010;
+        assert_eq!(client.status(), NetClientStatus::Connected);
+        assert!(client.world().is_some());
+
+        let mut start = PacketWriter::new(PacketType::MapStart);
+        start.u32(1234);
+        client.handle_server_payload(&start.finish()).unwrap();
+
+        assert_eq!(client.status(), NetClientStatus::ReceivingMap);
+        assert!(client.world().is_none());
+        assert_eq!(client.map_size(), 1234);
+        assert_eq!(client.last_player_input, 0);
+        assert_eq!(client.last_weapon_input, 0);
     }
 }
