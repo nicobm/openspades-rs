@@ -31,7 +31,7 @@ Status: `open` · `claimed` · `done` (built + tests pass).
 | Voxel model (`Core/VoxelModel.*`) | `osp-core::voxel` | done | KV6 loading, hollow fill, materials |
 | Streams (`Core/IStream.h`, memory/file streams) | `osp-core::stream` | done | memory, dynamic-memory and file streams |
 | Deflate stream | `osp-core::deflate` | done | zlib via flate2 Rust backend |
-| Filesystem (`Core/FileManager`, directory/zip FS) | `osp-core::fs` | partial | directory FS + manager done; zip FS open |
+| Filesystem (`Core/FileManager`, directory/zip FS) | `osp-core::fs` / `zip_fs` | done | directory FS, manager, and read-only pure-Rust zip FS done |
 | Settings (`Core/Settings`) | `osp-core::settings` | done | parser/writer compatible with `SPConfig.cfg` |
 | Setting groups (`SettingSet`) | `osp-core::settingset` | done | latched item handles |
 | Debug/log/exceptions | `osp-core::debug` / `exception` / `version` | done | message-identical logging, backtraces, version strings |

@@ -27,5 +27,7 @@ pub mod thread;
 pub mod sync;
 pub mod version;
 pub mod voxel;
+pub mod zip_fs;
 
 pub use error::{CoreError, CoreResult};
+pub use zip_fs::ZipFileSystem;
