@@ -47,8 +47,9 @@ use osp_render::models::{
 };
 use osp_render::renderer::{Region, Renderer};
 use osp_ui::{
-    BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, DamageFeedback, Hud, Menu,
-    MenuAction, MenuKey, Panel, Preferences, Rect, Scoreboard, View,
+    BindAction, BitmapFont, ChatKind, ChatLog, Color, Console, ConsoleKey, DamageFeedback, Hud,
+    KeyBindings, Locale, Menu, MenuAction, MenuKey, Panel, Preferences, Rect, Scoreboard, UiText,
+    View,
 };
 
 use session::{GameSession, JoinOptions, SessionPhase};
@@ -81,6 +82,58 @@ const PLAYER_NAME: &str = "Player";
 
 const TEAM_BLUE: i32 = 0;
 const TEAM_GREEN: i32 = 1;
+
+/// Picks the built-in UI locale from standard POSIX environment variables.
+fn detect_locale() -> Locale {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(var)
+            && !value.trim().is_empty()
+        {
+            return Locale::from_code(&value);
+        }
+    }
+    Locale::English
+}
+
+/// Returns whether a `winit` physical key matches a `KeyBindings` key name.
+fn key_code_matches(code: KeyCode, name: &str) -> bool {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "w" => code == KeyCode::KeyW,
+        "s" => code == KeyCode::KeyS,
+        "a" => code == KeyCode::KeyA,
+        "d" => code == KeyCode::KeyD,
+        "v" => code == KeyCode::KeyV,
+        "r" => code == KeyCode::KeyR,
+        "t" => code == KeyCode::KeyT,
+        "y" => code == KeyCode::KeyY,
+        "e" => code == KeyCode::KeyE,
+        "f" => code == KeyCode::KeyF,
+        "q" => code == KeyCode::KeyQ,
+        "c" => code == KeyCode::KeyC,
+        "g" => code == KeyCode::KeyG,
+        "1" => code == KeyCode::Digit1,
+        "2" => code == KeyCode::Digit2,
+        "3" => code == KeyCode::Digit3,
+        "4" => code == KeyCode::Digit4,
+        "space" => code == KeyCode::Space,
+        "ctrl" => code == KeyCode::ControlLeft || code == KeyCode::ControlRight,
+        "shift" => code == KeyCode::ShiftLeft || code == KeyCode::ShiftRight,
+        "tab" => code == KeyCode::Tab,
+        "backquote" | "`" => code == KeyCode::Backquote,
+        "f1" => code == KeyCode::F1,
+        "up" => code == KeyCode::ArrowUp,
+        "down" => code == KeyCode::ArrowDown,
+        "left" => code == KeyCode::ArrowLeft,
+        "right" => code == KeyCode::ArrowRight,
+        _ => false,
+    }
+}
+
+/// Returns whether any pressed key satisfies `action` under `bindings`.
+fn action_pressed(keys: &HashSet<KeyCode>, bindings: &KeyBindings, action: BindAction) -> bool {
+    let name = bindings.get(action);
+    keys.iter().any(|&code| key_code_matches(code, name))
+}
 
 /// Human-readable label for a team index (`0` = Blue, `1` = Green), matching
 /// the names the server sends in `StateData`.
@@ -703,6 +756,8 @@ struct Graphics {
     console: Console,
     chat: ChatLog,
     preferences: Preferences,
+    /// Built-in UI language detected from the environment (`en`/`es`).
+    locale: Locale,
     /// Top-level screen: the startup/main menu, the connection screen or the
     /// live match.
     screen: AppScreen,
@@ -828,6 +883,7 @@ impl Graphics {
             console: Console::new(),
             chat: ChatLog::new(),
             preferences: Preferences::default(),
+            locale: detect_locale(),
             screen: AppScreen::Menu,
             menu: Menu::startup(),
             menu_panel: Panel::new(Color::rgba(6, 10, 16, 215))
@@ -852,16 +908,35 @@ impl Graphics {
         Ok(graphics)
     }
 
-    /// Rewrites the Team/Weapon rows so they show the current selection.
+    /// Rewrites menu rows using the active built-in locale and selection.
     fn refresh_menu_labels(&mut self) {
+        let team_name = if self.selected_team == TEAM_GREEN {
+            self.locale.text(UiText::Green)
+        } else {
+            self.locale.text(UiText::Blue)
+        };
+        self.menu
+            .set_label(MenuAction::Play, self.locale.text(UiText::Play));
+        self.menu
+            .set_label(MenuAction::Connect, self.locale.text(UiText::Connect));
         self.menu.set_label(
             MenuAction::CycleTeam,
-            format!("Team: {}", team_label(self.selected_team)),
+            format!("{}: {}", self.locale.text(UiText::Team), team_name),
         );
         self.menu.set_label(
             MenuAction::CycleWeapon,
-            format!("Weapon: {}", weapon_label(self.selected_weapon)),
+            format!(
+                "{}: {}",
+                self.locale.text(UiText::Weapon),
+                weapon_label(self.selected_weapon)
+            ),
         );
+        self.menu.set_label(
+            MenuAction::Preferences,
+            self.locale.text(UiText::Preferences),
+        );
+        self.menu
+            .set_label(MenuAction::Quit, self.locale.text(UiText::Quit));
     }
 
     /// Cycles the startup team selection and updates the menu label.
@@ -1627,7 +1702,10 @@ impl Graphics {
                         .filter(|name| !name.is_empty())
                         .unwrap_or_else(|| format!("PLAYER {player_id}"));
                     let now = self.ui_elapsed;
-                    self.chat.push_system(format!("{name} took the intel"), now);
+                    self.chat.push_system(
+                        format!("{name} {}", self.locale.text(UiText::IntelTaken)),
+                        now,
+                    );
                     if let Some(audio) = self.audio.as_mut() {
                         audio.play(Sfx::Restock, 0.7, 0.0);
                     }
@@ -1641,8 +1719,10 @@ impl Graphics {
                         .filter(|name| !name.is_empty())
                         .unwrap_or_else(|| format!("PLAYER {player_id}"));
                     let now = self.ui_elapsed;
-                    self.chat
-                        .push_system(format!("{name} dropped the intel"), now);
+                    self.chat.push_system(
+                        format!("{name} {}", self.locale.text(UiText::IntelDropped)),
+                        now,
+                    );
                 }
                 NetEvent::IntelCapture { player_id, winning } => {
                     let name = self
@@ -1653,9 +1733,13 @@ impl Graphics {
                         .filter(|name| !name.is_empty())
                         .unwrap_or_else(|| format!("PLAYER {player_id}"));
                     let message = if winning {
-                        format!("{name} captured the intel and won the round!")
+                        format!(
+                            "{name} {} - {}",
+                            self.locale.text(UiText::IntelCaptured),
+                            self.locale.text(UiText::RoundWon)
+                        )
                     } else {
-                        format!("{name} captured the intel")
+                        format!("{name} {}", self.locale.text(UiText::IntelCaptured))
                     };
                     let now = self.ui_elapsed;
                     self.chat.push_system(message, now);
@@ -1859,6 +1943,7 @@ impl Graphics {
     fn update_world(
         &mut self,
         keys: &HashSet<KeyCode>,
+        keybinds: &KeyBindings,
         mouse_primary: bool,
         mouse_secondary: bool,
         dt: f32,
@@ -1871,14 +1956,14 @@ impl Graphics {
         }
 
         let input = PlayerInput {
-            move_forward: keys.contains(&KeyCode::KeyW),
-            move_backward: keys.contains(&KeyCode::KeyS),
-            move_left: keys.contains(&KeyCode::KeyA),
-            move_right: keys.contains(&KeyCode::KeyD),
-            jump: keys.contains(&KeyCode::Space),
-            crouch: keys.contains(&KeyCode::ControlLeft) || keys.contains(&KeyCode::ControlRight),
-            sneak: keys.contains(&KeyCode::KeyV),
-            sprint: keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight),
+            move_forward: action_pressed(keys, keybinds, BindAction::MoveForward),
+            move_backward: action_pressed(keys, keybinds, BindAction::MoveBackward),
+            move_left: action_pressed(keys, keybinds, BindAction::MoveLeft),
+            move_right: action_pressed(keys, keybinds, BindAction::MoveRight),
+            jump: action_pressed(keys, keybinds, BindAction::Jump),
+            crouch: action_pressed(keys, keybinds, BindAction::Crouch),
+            sneak: action_pressed(keys, keybinds, BindAction::Sneak),
+            sprint: action_pressed(keys, keybinds, BindAction::Sprint),
         };
         let weapon_input = WeaponInput {
             primary: mouse_primary,
@@ -2603,6 +2688,7 @@ fn run_headless(options: &Options) -> Result<(), String> {
 struct App {
     graphics: Option<Graphics>,
     keys: HashSet<KeyCode>,
+    keybinds: KeyBindings,
     mouse_primary: bool,
     mouse_secondary: bool,
     camera: Camera,
@@ -2627,6 +2713,7 @@ impl App {
         Self {
             graphics: None,
             keys: HashSet::new(),
+            keybinds: KeyBindings::default(),
             mouse_primary: false,
             mouse_secondary: false,
             camera,
@@ -2888,11 +2975,15 @@ impl ApplicationHandler for App {
                 }
 
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    let overlay = match code {
-                        KeyCode::KeyT => Some(UiMode::ChatGlobal),
-                        KeyCode::KeyY => Some(UiMode::ChatTeam),
-                        KeyCode::Backquote => Some(UiMode::Console),
-                        _ => None,
+                    let overlay = if key_code_matches(code, self.keybinds.get(BindAction::ChatGlobal))
+                    {
+                        Some(UiMode::ChatGlobal)
+                    } else if key_code_matches(code, self.keybinds.get(BindAction::ChatTeam)) {
+                        Some(UiMode::ChatTeam)
+                    } else if key_code_matches(code, self.keybinds.get(BindAction::Console)) {
+                        Some(UiMode::Console)
+                    } else {
+                        None
                     };
                     if let Some(mode) = overlay {
                         if let Some(graphics) = self.graphics.as_mut() {
@@ -2901,20 +2992,21 @@ impl ApplicationHandler for App {
                         return;
                     }
                     self.keys.insert(code);
-                }
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Digit1) => self.select_tool(ToolType::Spade),
-                    PhysicalKey::Code(KeyCode::Digit2) => self.select_tool(ToolType::Block),
-                    PhysicalKey::Code(KeyCode::Digit3) => self.select_tool(ToolType::Weapon),
-                    PhysicalKey::Code(KeyCode::Digit4) => self.select_tool(ToolType::Grenade),
-                    PhysicalKey::Code(KeyCode::KeyR) => {
-                        if let Some(graphics) = self.graphics.as_mut() {
-                            if let Err(err) = graphics.game.reload() {
-                                eprintln!("reload error: {err}");
-                            }
-                        }
+
+                    if key_code_matches(code, self.keybinds.get(BindAction::ToolSpade)) {
+                        self.select_tool(ToolType::Spade);
+                    } else if key_code_matches(code, self.keybinds.get(BindAction::ToolBlock)) {
+                        self.select_tool(ToolType::Block);
+                    } else if key_code_matches(code, self.keybinds.get(BindAction::ToolWeapon)) {
+                        self.select_tool(ToolType::Weapon);
+                    } else if key_code_matches(code, self.keybinds.get(BindAction::ToolGrenade)) {
+                        self.select_tool(ToolType::Grenade);
+                    } else if key_code_matches(code, self.keybinds.get(BindAction::Reload))
+                        && let Some(graphics) = self.graphics.as_mut()
+                        && let Err(err) = graphics.game.reload()
+                    {
+                        eprintln!("reload error: {err}");
                     }
-                    _ => {}
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
@@ -2985,7 +3077,7 @@ impl ApplicationHandler for App {
                 let keys = if ui_active { &suppressed } else { &self.keys };
                 let scoreboard_visible = start_screen == AppScreen::Playing
                     && !ui_active
-                    && self.keys.contains(&KeyCode::Tab);
+                    && action_pressed(&self.keys, &self.keybinds, BindAction::Scoreboard);
                 let primary = self.mouse_primary && !ui_active;
                 let secondary = self.mouse_secondary && !ui_active;
                 if let Some(graphics) = self.graphics.as_mut() {
@@ -2997,7 +3089,7 @@ impl ApplicationHandler for App {
                     graphics.scoreboard_visible = scoreboard_visible;
                     match start_screen {
                         AppScreen::Playing => {
-                            graphics.update_world(keys, primary, secondary, dt);
+                            graphics.update_world(keys, &self.keybinds, primary, secondary, dt);
                         }
                         AppScreen::Loading => graphics.update_loading(dt),
                         AppScreen::Menu => {}
