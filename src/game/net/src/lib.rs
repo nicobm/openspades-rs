@@ -8,6 +8,7 @@
 
 pub mod apply;
 pub mod client;
+pub mod coords;
 pub mod encode;
 pub mod net_client;
 pub mod protocol;
