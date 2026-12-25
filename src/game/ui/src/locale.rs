@@ -51,6 +51,13 @@ impl Locale {
             (Self::English, UiText::IntelDropped) => "dropped the intel",
             (Self::English, UiText::IntelCaptured) => "captured the intel",
             (Self::English, UiText::RoundWon) => "round won!",
+            (Self::English, UiText::ConnectionFailed) => "Connection failed",
+            (Self::English, UiText::ConnectToServer) => "Connect to a server",
+            (Self::English, UiText::Address) => "AOS address",
+            (Self::English, UiText::Servers) => "Servers",
+            (Self::English, UiText::Retry) => "Enter retry",
+            (Self::English, UiText::Cancel) => "Esc cancel",
+            (Self::English, UiText::ReturnToMenu) => "Esc return to menu",
 
             (Self::Spanish, UiText::Play) => "Jugar",
             (Self::Spanish, UiText::Connect) => "Conectar",
@@ -69,6 +76,13 @@ impl Locale {
             (Self::Spanish, UiText::IntelDropped) => "solto la bandera",
             (Self::Spanish, UiText::IntelCaptured) => "capturo la bandera",
             (Self::Spanish, UiText::RoundWon) => "ronda ganada!",
+            (Self::Spanish, UiText::ConnectionFailed) => "Conexion fallida",
+            (Self::Spanish, UiText::ConnectToServer) => "Conectar a un servidor",
+            (Self::Spanish, UiText::Address) => "Direccion AOS",
+            (Self::Spanish, UiText::Servers) => "Servidores",
+            (Self::Spanish, UiText::Retry) => "Enter reintentar",
+            (Self::Spanish, UiText::Cancel) => "Esc cancelar",
+            (Self::Spanish, UiText::ReturnToMenu) => "Esc volver al menu",
         }
     }
 }
@@ -93,6 +107,13 @@ pub enum UiText {
     IntelDropped,
     IntelCaptured,
     RoundWon,
+    ConnectionFailed,
+    ConnectToServer,
+    Address,
+    Servers,
+    Retry,
+    Cancel,
+    ReturnToMenu,
 }
 
 #[cfg(test)]
@@ -128,6 +149,13 @@ mod tests {
             UiText::IntelDropped,
             UiText::IntelCaptured,
             UiText::RoundWon,
+            UiText::ConnectionFailed,
+            UiText::ConnectToServer,
+            UiText::Address,
+            UiText::Servers,
+            UiText::Retry,
+            UiText::Cancel,
+            UiText::ReturnToMenu,
         ];
         for key in keys {
             assert!(!Locale::English.text(key).is_empty());

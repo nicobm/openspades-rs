@@ -1207,6 +1207,7 @@ impl Graphics {
                 Self::draw_connect_editor(
                     bitmap,
                     self.hud.font,
+                    self.locale,
                     &self.connect_input,
                     &self.server_list,
                     self.connect_error.as_deref(),
@@ -1224,6 +1225,7 @@ impl Graphics {
             Self::draw_loading(
                 bitmap,
                 self.hud.font,
+                self.locale,
                 self.game.phase(),
                 self.game.error(),
                 self.game.status_string(),
@@ -1318,9 +1320,11 @@ impl Graphics {
     }
 
     /// Paints the Connect address editor and local server browser over the menu.
+    #[allow(clippy::too_many_arguments)]
     fn draw_connect_editor(
         bitmap: &mut Bitmap,
         font: BitmapFont,
+        locale: Locale,
         input: &str,
         servers: &ServerList,
         error: Option<&str>,
@@ -1345,14 +1349,14 @@ impl Graphics {
             bitmap,
             x,
             rect.y + 16,
-            "CONNECT TO A SERVER",
+            &locale.text(UiText::ConnectToServer).to_uppercase(),
             Color::rgb(250, 220, 120),
         );
         font.draw_text(
             bitmap,
             x,
             rect.y + 44,
-            "AOS ADDRESS:",
+            &format!("{}:", locale.text(UiText::Address).to_uppercase()),
             Color::rgba(160, 168, 176, 230),
         );
         let caret = if elapsed % 1.0 < 0.5 { "_" } else { " " };
@@ -1373,7 +1377,7 @@ impl Graphics {
             bitmap,
             x,
             rect.y + 114,
-            "SERVERS:",
+            &format!("{}:", locale.text(UiText::Servers).to_uppercase()),
             Color::rgba(160, 168, 176, 230),
         );
         for (index, entry) in servers.entries().iter().take(4).enumerate() {
@@ -1388,11 +1392,16 @@ impl Graphics {
             font.draw_text(bitmap, x, rect.y + 134 + (index as i32) * 18, &row, color);
         }
 
+        let footer = format!(
+            "UP/DOWN   ENTER {}   {}",
+            locale.text(UiText::Connect).to_uppercase(),
+            locale.text(UiText::Cancel).to_uppercase()
+        );
         font.draw_text(
             bitmap,
             x,
             rect.y + 216,
-            "UP/DOWN SELECT   ENTER CONNECT   ESC CANCEL",
+            &footer,
             Color::rgba(190, 200, 210, 235),
         );
     }
@@ -1402,6 +1411,7 @@ impl Graphics {
     fn draw_loading(
         bitmap: &mut Bitmap,
         font: BitmapFont,
+        locale: Locale,
         phase: SessionPhase,
         error: Option<&str>,
         status_string: Option<&str>,
@@ -1426,15 +1436,15 @@ impl Graphics {
         let x = rect.x + 18;
         let failed = phase == SessionPhase::Failed;
         let title = if failed {
-            "CONNECTION FAILED"
+            locale.text(UiText::ConnectionFailed).to_uppercase()
         } else {
-            "CONNECTING"
+            locale.text(UiText::Connecting).to_uppercase()
         };
         font.draw_text(
             bitmap,
             x,
             rect.y + 16,
-            title,
+            &title,
             if failed {
                 Color::rgb(235, 110, 100)
             } else {
@@ -1482,15 +1492,19 @@ impl Graphics {
         }
 
         let footer = if failed {
-            "ENTER RETRY   ESC RETURN TO MENU"
+            format!(
+                "{}   {}",
+                locale.text(UiText::Retry).to_uppercase(),
+                locale.text(UiText::ReturnToMenu).to_uppercase()
+            )
         } else {
-            "ESC CANCEL"
+            locale.text(UiText::Cancel).to_uppercase()
         };
         font.draw_text(
             bitmap,
             x,
             rect.y + 160,
-            footer,
+            &footer,
             Color::rgba(190, 200, 210, 235),
         );
     }
