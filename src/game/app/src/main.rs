@@ -2675,13 +2675,15 @@ impl Graphics {
     }
 
     fn grab_cursor(&mut self) {
-        // Force a fresh request: winit ignores a repeated mode and may have
-        // silently skipped the first one when the pointer was not over the
-        // window yet.
-        let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        if self.cursor_locked {
+            self.window.set_cursor_visible(false);
+            return;
+        }
+        // Try Locked directly first; toggling None -> Locked immediately can
+        // cause Wayland compositors to reject or cancel the pointer lock.
         match self.window.set_cursor_grab(CursorGrabMode::Locked) {
             Ok(()) => {
-                eprintln!("[input] pointer locked");
+                eprintln!("[input] pointer locked (360-degree relative look enabled)");
                 self.cursor_locked = true;
                 self.cursor_grabbed = true;
                 self.window.set_cursor_visible(false);
@@ -3178,7 +3180,7 @@ impl ApplicationHandler for App {
                         self.mouse_primary = pressed;
                         if pressed && !ui_active {
                             if let Some(graphics) = self.graphics.as_mut() {
-                                if !graphics.cursor_grabbed {
+                                if !graphics.cursor_locked {
                                     graphics.grab_cursor();
                                 }
                             }
