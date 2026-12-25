@@ -195,6 +195,15 @@ pub fn enum_files(path: &str) -> Vec<String> {
     set.into_iter().collect()
 }
 
+/// Serializes tests that mutate the global file manager.
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +257,7 @@ mod tests {
 
     #[test]
     fn manager_weak_fallback_and_order() {
+        let _guard = test_lock();
         close();
         let dir = temp_dir("mgr");
         std::fs::write(dir.join("cfg.weak"), b"weak!").unwrap();

@@ -1439,6 +1439,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn player_has_two_dark_eyes_on_the_face() {
         let model = PlayerModel {
             position: Vector3::zero(),

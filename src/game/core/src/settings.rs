@@ -579,6 +579,7 @@ mod tests {
 
     #[test]
     fn save_and_load_roundtrip() {
+        let _guard = fs::test_lock();
         fs::close();
         let dir = std::env::temp_dir().join(format!(
             "osp-settings-{}-{}",
